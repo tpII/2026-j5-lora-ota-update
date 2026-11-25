@@ -1,13 +1,13 @@
 # Trama LoRa
 
-Contrato entre nodos, versión 2 del protocolo. Los campos de más de un byte van en little-endian.
+Contrato entre nodos, versión 3 del protocolo. Los campos de más de un byte van en little-endian.
 
 ## Formato
 
 | Campo | Bytes | Descripción |
 |---|---|---|
 | `type` | 1 | Tipo de mensaje (ver la tabla de tipos) |
-| `source` | 2 | Identificador del nodo que creó el paquete |
+| `source` | 2 | Identificador del nodo que creó el paquete; en un `RELAYED_HELLO`, el del nodo que emitió el HELLO original |
 | `destination` | 2 | Identificador del destinatario, o `FFFF` para todos |
 | `epoch` | 1 | Época del origen |
 | `sequence` | 2 | Número de secuencia del origen dentro de su época |
@@ -26,7 +26,7 @@ La época es un contador de 8 bits que el nodo guarda en NVS. Aumenta en cada ar
 
 ## Etiqueta de autenticación
 
-`tag` contiene los primeros 8 bytes de HMAC-SHA256(clave de red, versión ‖ cabecera ‖ cuerpo). La versión es un byte con la versión del protocolo (hoy `0x02`) que entra en el cálculo pero no viaja en la trama ([ADR 0005](../adrs/0005-frame-without-hop-count.md)). Un paquete armado con otra versión del protocolo o con otra clave falla la verificación. `firmware/protocol/test-vectors/frame.json` tiene tramas de referencia con la clave por defecto, cuya etiqueta el generador del contrato calcula con el HMAC-SHA256 de Node y el firmware reproduce en sus pruebas.
+`tag` contiene los primeros 8 bytes de HMAC-SHA256(clave de red, versión ‖ cabecera ‖ cuerpo). La versión es un byte con la versión del protocolo (hoy `0x03`) que entra en el cálculo pero no viaja en la trama ([ADR 0005](../adrs/0005-frame-without-hop-count.md)). Un paquete armado con otra versión del protocolo o con otra clave falla la verificación. `firmware/protocol/test-vectors/frame.json` tiene tramas de referencia con la clave por defecto, cuya etiqueta el generador del contrato calcula con el HMAC-SHA256 de Node y el firmware reproduce en sus pruebas.
 
 ## Claves
 
@@ -49,15 +49,25 @@ Un nodo revisa cada paquete en este orden. Ante la primera condición que no se 
 3. Etiqueta válida; si no, `drop` con motivo `tag`.
 4. Tipo conocido; si no, `drop` con motivo `type`.
 5. Cuerpo con un largo válido para el tipo; si no, `drop` con motivo `body`.
-6. Origen distinto del propio; si no, `id_conflict`.
+6. Origen distinto del propio; si no, `id_conflict`, salvo que sea un `RELAYED_HELLO` con la época y la secuencia de uno de los últimos cuatro HELLO del nodo, que otro nodo le devuelve retransmitido: ese se descarta sin emitir nada.
 7. Paquete nuevo; si no, `duplicate`.
 8. Destino propio o `FFFF`; si no, se ignora sin emitir nada.
 
-Un paquete que pasa los controles 1 a 7 cuenta en el campo `rx` de `status` y deja a su origen como vecino, aunque el control 8 lo ignore.
+Un paquete que pasa los controles 1 a 7 cuenta en el campo `rx` de `status` y deja a su origen como vecino, aunque el control 8 lo ignore. La excepción es el `RELAYED_HELLO`: su origen no es vecino, porque la trama la emitió otro nodo.
 
-Para decidir si un paquete es nuevo, cada nodo guarda por origen la época y la secuencia del último paquete aceptado. Un paquete es nuevo si su origen no figura, si su época es distinta de la guardada o si, con la misma época, su secuencia es posterior en aritmética módulo 2¹⁶. La tabla admite 16 orígenes (`trackedSources` en `firmware/protocol/contract.json`, que el generador escribe como `MAXIMUM_TRACKED_SOURCES`); cuando se llena, se reemplaza el que hace más tiempo que no se escucha.
+Para decidir si un paquete es nuevo, cada nodo guarda por origen la época y la secuencia del último paquete aceptado. Un paquete es nuevo si su origen no figura, si su época es posterior a la guardada en aritmética módulo 2⁸ o si, con la misma época, su secuencia es posterior en aritmética módulo 2¹⁶. Un paquete con una época anterior es repetido: así se descarta la copia de un HELLO viejo que una retransmisión trae tarde. La tabla admite 16 orígenes (`trackedSources` en `firmware/protocol/contract.json`, que el generador escribe como `MAXIMUM_TRACKED_SOURCES`); cuando se llena, se reemplaza el que hace más tiempo que no se escucha. Un origen del que no se acepta ningún paquete durante 60 s se olvida (`trackedSourceExpiryMilliseconds`); los paquetes rechazados no renuevan ese plazo. Un nodo que perdió la época guardada, por ejemplo porque se borró la flash entera, puede volver con una época que parece anterior: sus vecinos lo ignoran durante ese minuto y después lo vuelven a escuchar.
 
-Ningún nodo retransmite paquetes ajenos. La retransmisión llega con la malla (ver [trabajo futuro](../future-work.md)).
+## Retransmisión
+
+Solo se retransmite el HELLO, que es un paquete de estado ([ADR 0014](../adrs/0014-hello-relay-in-the-mesh.md)). Las imágenes avanzan salto a salto con sus propias reglas (ver [transferencia de imágenes](#transferencia-de-imágenes)).
+
+- Cada HELLO o `RELAYED_HELLO` que pasa los controles de la recepción se retransmite una vez como `RELAYED_HELLO`. La copia conserva el origen, la época, la secuencia y el cuerpo del HELLO original, y el nodo recalcula la etiqueta con el tipo nuevo. La copia de un `RELAYED_HELLO` es la misma trama, byte por byte.
+- Antes de salir, la copia espera un tiempo al azar entre 0 y 4 veces el tiempo de aire de un `RELAYED_HELLO` con 16 vecinos, con los parámetros de radio del nodo (`hello.relay.maximumDelayTimesOnAir`). Con la modulación por defecto, 500 kHz y SF7, ese tiempo de aire es de unos 41 ms y la espera llega a unos 160 ms.
+- Las copias esperan en 4 lugares, uno por origen (`hello.relay.pendingCopies`). Una copia más nueva del mismo origen reemplaza a la que espera; con los lugares ocupados, sale la que lleva más tiempo esperando.
+- Una copia sale después de los reportes y los fragmentos que el nodo tenga para mandar, y no sale mientras el nodo envía o recibe una ráfaga.
+- Durante una corrida o un `presence off`, el nodo no retransmite: descarta las copias que esperan y no guarda las nuevas.
+
+El filtro de repetidos es lo único que corta la inundación: cada nodo retransmite cada HELLO una sola vez y descarta las copias que le llegan después. No hay contador de saltos ni poda.
 
 
 ## Tipos de mensaje
@@ -67,6 +77,7 @@ Ningún nodo retransmite paquetes ajenos. La retransmisión llega con la malla (
 | `0x01` | `HELLO` | `FFFF` | Presencia del nodo |
 | `0x02` | `ECHO_REQUEST` | Un nodo | Pedido de eco |
 | `0x03` | `ECHO_REPLY` | El nodo que pidió el eco | Respuesta de eco |
+| `0x04` | `RELAYED_HELLO` | `FFFF` | El cuerpo del HELLO que copia ([retransmisión](#retransmisión)) |
 | `0x10` | `TEST` | `FFFF` | Paquete de una corrida |
 | `0x20` | `FRAGMENT` | `FFFF` | Fragmento de una imagen |
 | `0x21` | `REPORT` | El nodo que envió el último fragmento | Fragmentos faltantes de una imagen |
@@ -93,7 +104,7 @@ El cuerpo ocupa 15 bytes más 4 por vecino. El byte `vm` resume las fallas de la
 | 3 | `1` si el último tick terminó en falla |
 | 4 a 7 | Reservados, en `0` |
 
-Cada nodo emite un HELLO cada 10 s, con una variación aleatoria de ±20 %, y otro apenas cambia su versión activa o su versión disponible. Durante una corrida lo suspenden tanto el emisor como los receptores. Mientras dura una ráfaga, el nodo que la manda y el que la recibe postergan el HELLO periódico hasta que termina; el HELLO por un cambio de versión no se posterga. Un vecino sale de la tabla si pasan 60 s sin recibir ningún paquete suyo, de cualquier tipo.
+Cada nodo emite un HELLO cada 10 s, con una variación aleatoria de ±20 %, y otro apenas cambia su versión activa o su versión disponible. Durante una corrida lo suspenden tanto el emisor como los receptores. Mientras dura una ráfaga, el nodo que la manda y el que la recibe postergan el HELLO periódico hasta que termina; el HELLO por un cambio de versión no se posterga. Un vecino sale de la tabla si pasan 60 s sin recibir ningún paquete suyo, de cualquier tipo salvo `RELAYED_HELLO`.
 
 ### ECHO_REQUEST y ECHO_REPLY
 
@@ -164,6 +175,8 @@ El nodo manda la imagen disponible completa en una ráfaga a `FFFF`, con el tama
 - una vez, sin condiciones, cuando la completa por la radio;
 - cuando el HELLO de un vecino anuncia una versión disponible menor que la propia, salvo que ya tenga en curso o en espera una ráfaga de esa versión.
 
+Un `RELAYED_HELLO` nunca dispara una ráfaga: su origen no escucha al nodo, y la imagen le llega por el vecino que lo tiene a un salto.
+
 Los fragmentos salen uno detrás de otro, en orden de índice, y cada uno en un paquete nuevo, con secuencia nueva. Si llega un reporte mientras la ráfaga está en curso o en espera, sus fragmentos se suman a ella.
 
 ### Reportes
@@ -178,12 +191,12 @@ Si después de un reporte no llega ningún fragmento de esa versión en un plazo
 
 Un nodo activa su versión disponible v, si es mayor que la activa, en estos casos:
 
-- cuando escucha un HELLO que anuncia v como versión activa;
+- cuando escucha un HELLO o un `RELAYED_HELLO` que anuncia v como versión activa;
 - cuando completa la imagen de v y algún vecino de su tabla ya anuncia v como versión activa;
 - cuando el operador lo ordena por la consola con `activate`.
 
-Activar carga el programa en la VM, corta el tick en curso, vuelve a contar los ticks desde 1, ejecuta el primer tick enseguida y pone en 0 el byte `vm` del HELLO; los registros no cambian. La causa no importa: es igual con la consola, con un HELLO o con la tabla de vecinos. El nodo nunca vuelve por su cuenta a una versión anterior.
+Activar carga el programa en la VM, corta el tick en curso, vuelve a contar los ticks desde 1, ejecuta el primer tick enseguida y pone en 0 el byte `vm` del HELLO; los registros no cambian. La causa no importa: es igual con la consola, con un HELLO, con un `RELAYED_HELLO` o con la tabla de vecinos. El nodo nunca vuelve por su cuenta a una versión anterior.
 
 ### Suspensión
 
-Mientras los HELLO están suspendidos, por una corrida o por `presence off` ([ADR 0007](../adrs/0007-operator-hello-hold-with-expiry.md)), el nodo no manda fragmentos ni reportes, pero sigue recibiendo fragmentos. Al terminar la suspensión retoma las ráfagas pendientes y los reportes.
+Mientras los HELLO están suspendidos, por una corrida o por `presence off` ([ADR 0007](../adrs/0007-operator-hello-hold-with-expiry.md)), el nodo no manda fragmentos ni reportes ni retransmite HELLO, pero sigue recibiendo fragmentos y HELLO. Al terminar la suspensión retoma las ráfagas pendientes y los reportes.

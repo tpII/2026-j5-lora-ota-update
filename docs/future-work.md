@@ -2,13 +2,13 @@
 
 Ideas y tareas que se postergaron a propósito, cada una con la decisión que la originó.
 
-## Retransmisión en la malla
+## Poda de la retransmisión del HELLO
 
-Para el segundo informe, con tres o más nodos. El filtro de repetidos por origen, época y secuencia ya existe ([ADR 0005](adrs/0005-frame-without-hop-count.md)). Con la malla, cada nodo retransmitiría una sola vez cada paquete ajeno nuevo, después de una espera aleatoria que evite choques con otros retransmisores. Conviene sumarla con un parámetro de consola que la active, apagado por defecto mientras se prueba. Como la trama no tiene contador de saltos, la deduplicación es lo único que corta la propagación.
+Hoy cada nodo retransmite cada HELLO una vez ([ADR 0014](adrs/0014-hello-relay-in-the-mesh.md)): con N nodos son N² transmisiones por período, que con 3 o 4 nodos no pesan. En una malla más grande conviene que un nodo cancele la retransmisión cuando ya no le aporta nada a ninguno de sus vecinos. Un contador de copias escuchadas no alcanza. En la línea A-B-C-D, con E vecino de B y de C, si E retransmite el HELLO de A antes que C, C cancelaría y D nunca lo recibiría. La regla que sirve es la autopoda: C cancela solo si cada uno de sus vecinos es vecino de algún nodo que C escuchó retransmitir esa copia, o es uno de esos nodos. En el ejemplo, B y E cubren {A, B, C, E}, falta D y C retransmite, así que ese caso sirve de prueba. Hacen falta las listas de vecinos de cada vecino, que llegan en los HELLO directos, unos 512 bytes, y el identificador del nodo que retransmitió cada copia, 2 bytes más en el `RELAYED_HELLO`. Con una tabla vieja puede cancelar de más, y el HELLO siguiente lo repara.
 
-No todos los tipos se retransmiten. TEST no se retransmite: una corrida mide un único enlace. ECHO, en cambio, tendría que retransmitirse para medir M4 según la cantidad de saltos, como prevé el E1. Un paquete retransmitido tiene que distinguirse de uno escuchado en forma directa, porque hoy la trama no indica qué nodo la emitió por última vez: el receptor anotaría como vecino al origen lejano, con el RSSI del nodo que retransmitió, y lo mantendría en la tabla mientras le siguieran llegando paquetes suyos por otro camino. Un campo de la trama con el último nodo que la emitió lo resolvería para todos los tipos. Otra idea es que el HELLO, y solo él, acumule la cadena de nodos que lo retransmitieron. Cualquiera de las dos obligaría a enmendar la ADR 0005.
+## ECHO en varios saltos
 
-Con dos nodos, el panel arma el grafo de conexiones con la tabla de vecinos del nodo conectado y con la lista de vecinos que trae el HELLO de cada uno, lo que alcanza para ver hasta dos saltos. Más lejos hacen falta HELLO retransmitidos. Para el grafo alcanzan esas listas de vecinos, siempre que lleguen los HELLO de todos los nodos: la cadena de retransmisores solo mostraría el camino de la primera copia, porque el filtro de repetidos descarta las demás. El bloqueo de la activación en el panel ([ADR 0011](adrs/0011-implicit-activation-without-rollback.md)) pasaría a abarcar también a los nodos que el panel conoce por HELLO retransmitidos.
+El E1 prevé medir M4 según la cantidad de saltos. Hoy el ECHO no se retransmite: mide un único enlace. Un ECHO multisalto necesita una regla de retransmisión propia, dirigida a un destino, y una forma de contar los saltos, porque la trama no tiene contador ([ADR 0005](adrs/0005-frame-without-hop-count.md)).
 
 ## Supresión de envíos en la malla
 

@@ -6,6 +6,7 @@ static bool decodeKnownBody(MessageType type, const uint8_t *payload, size_t len
                             MessageBody &body) {
   switch (type) {
   case MessageType::Hello:
+  case MessageType::RelayedHello:
     return decodeHello(payload, length, body.hello);
   case MessageType::EchoRequest:
     return decodeEchoRequest(payload, length, body.echoRequest);

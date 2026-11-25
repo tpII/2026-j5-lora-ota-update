@@ -5,7 +5,9 @@
  * the panel as src/main.ts does. The production build never includes this file.
  *
  * The network: D6D8, a V4.3 behind the serial port, and F604, a V2 behind the WebSocket, hear each
- * other. D6D8 also hears 9C41 and B013, two nodes the panel does not reach, and 9C41 hears E720.
+ * other. D6D8 also hears 9C41 and B013, two nodes the panel does not reach, and 9C41 hears E720,
+ * whose HELLO reaches D6D8 only as the copy that 9C41 relays. D6D8 relays every one of them to
+ * F604.
  */
 import type { BoardModel, NodeIdentifier } from "$lib/console/console-event.ts";
 import {
@@ -62,9 +64,13 @@ function hearingOf(levels: HearingLevels): (frame: SimulatedFrame) => LinkQualit
   };
 }
 
-/** A node the panel does not reach, known only by the HELLO messages D6D8 hears from it. */
+/**
+ * A node the panel does not reach, known only by the HELLO messages D6D8 hears from it, directly
+ * or relayed by another node.
+ */
 interface RemoteNode {
   readonly id: NodeIdentifier;
+  readonly heardDirectly: boolean;
   readonly model: BoardModel;
   readonly epoch: number;
   readonly announced: Omit<AnnouncedState, "model" | "transmitted">;
@@ -74,6 +80,7 @@ interface RemoteNode {
 const REMOTE_NODES: readonly RemoteNode[] = [
   {
     id: "9C41",
+    heardDirectly: true,
     model: "V2",
     epoch: 3,
     announced: { version: 1762300800, available: 1762390000, vmFault: null, vmFailing: false },
@@ -84,6 +91,7 @@ const REMOTE_NODES: readonly RemoteNode[] = [
   },
   {
     id: "B013",
+    heardDirectly: true,
     model: "V4.3",
     epoch: 3,
     announced: {
@@ -93,6 +101,14 @@ const REMOTE_NODES: readonly RemoteNode[] = [
       vmFailing: true,
     },
     neighbors: [{ id: "D6D8", rssi: -81, snr: 3 }],
+  },
+  {
+    id: "E720",
+    heardDirectly: false,
+    model: "V2",
+    epoch: 5,
+    announced: { version: 1762300800, available: 1762300800, vmFault: null, vmFailing: false },
+    neighbors: [{ id: "9C41", rssi: -87, snr: 1.5 }],
   },
 ];
 
@@ -147,7 +163,7 @@ REMOTE_NODES.forEach((remote, position) => {
       destination: BROADCAST_IDENTIFIER,
       channel: DEFAULT_RADIO_SETTINGS,
       body: {
-        type: "hello",
+        type: remote.heardDirectly ? "hello" : "relayed_hello",
         announced: {
           ...remote.announced,
           model: remote.model,

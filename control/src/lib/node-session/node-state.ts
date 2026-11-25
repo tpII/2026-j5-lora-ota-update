@@ -42,6 +42,11 @@ import {
   type NeighborTableState,
 } from "$lib/nodes/neighbor-table.ts";
 import {
+  INITIAL_REMOTE_NODE_TABLE_STATE,
+  reduceRemoteNodeTable,
+  type RemoteNodeTableState,
+} from "$lib/nodes/remote-node-table.ts";
+import {
   INITIAL_NODE_IDENTITY_STATE,
   identifiesAnotherNode,
   reduceNodeIdentity,
@@ -53,6 +58,7 @@ export interface NodeState
     NodeIdentityState,
     ConnectivityState,
     NeighborTableState,
+    RemoteNodeTableState,
     EchoRecordState,
     TestRunProgressState,
     VirtualMachineState,
@@ -67,6 +73,7 @@ export const INITIAL_NODE_STATE: NodeState = {
   ...INITIAL_NODE_IDENTITY_STATE,
   ...INITIAL_CONNECTIVITY_STATE,
   ...INITIAL_NEIGHBOR_TABLE_STATE,
+  ...INITIAL_REMOTE_NODE_TABLE_STATE,
   ...INITIAL_ECHO_RECORD_STATE,
   ...INITIAL_TEST_RUN_PROGRESS_STATE,
   ...INITIAL_VIRTUAL_MACHINE_STATE,
@@ -90,6 +97,7 @@ export function applyConsoleEvent(
   next = reduceNodeIdentity(next, event, hostTime);
   next = reduceConnectivity(next, event, hostTime);
   next = reduceNeighborTable(next, event, hostTime);
+  next = reduceRemoteNodeTable(next, event, hostTime);
   next = reduceEchoRecords(next, event, hostTime);
   next = reduceTestRunProgress(next, event, hostTime);
   next = reduceVirtualMachine(next, event, hostTime);

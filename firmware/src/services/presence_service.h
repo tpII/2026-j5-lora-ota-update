@@ -15,23 +15,37 @@
 
 namespace firmware {
 
-// Hears the HELLO of a neighbor once the presence service has recorded it and emitted its hello
-// event, so that whatever the HELLO causes follows that event on the console.
+// Hears the HELLO of a neighbor, and the RELAYED_HELLO that brings the state of a farther node,
+// once the presence service has emitted its event, so that whatever it causes follows that event on
+// the console.
 class HelloListener {
 public:
   virtual void onNeighborHello(uint16_t source, const AnnouncedState &announced,
                                uint32_t nowMillis) = 0;
+  virtual void onRelayedHello(uint16_t source, const AnnouncedState &announced,
+                              uint32_t nowMillis) = 0;
 
 protected:
   ~HelloListener() = default;
 };
 
+// A HELLO that waits to be relayed: the header fields and the body of the original, which the
+// RELAYED_HELLO keeps (docs/adrs/0014-hello-relay-in-the-mesh.md).
+struct RelayCopy {
+  uint16_t source;
+  uint8_t epoch;
+  uint16_t sequence;
+  size_t length;
+  uint8_t body[MAXIMUM_HELLO_SIZE];
+};
+
 // The HELLO messages (docs/protocol/frame.md): the periodic one, every HELLO_PERIOD_MS with a
 // random variation of +/- HELLO_JITTER_MS, the immediate one after a change of version, the
-// operator hold with its expiry, and the HELLO messages of the neighbors, which it records in the
-// neighbor table and passes on to its listener. It emits hello, neighbor and presence. It hears
-// from the test runs when the last one ends. When a HELLO leaves, given the runs and the bursts,
-// is the rule of NodeServices.
+// operator hold with its expiry, the HELLO messages of the neighbors, which it records in the
+// neighbor table and passes on to its listener, the RELAYED_HELLO messages, which it only passes
+// on, and the copies that wait to be relayed. It emits hello, relayed_hello, neighbor and presence.
+// It hears from the test runs when the last one ends. When a HELLO or a copy leaves, given the runs
+// and the bursts, is the rule of NodeServices.
 class PresenceService : public TestRunListener {
 public:
   void begin(EventSink &events, NeighborTable &neighbors, HelloListener &listener,
@@ -67,8 +81,30 @@ public:
   // the listener.
   void handleHello(const FrameHeader &header, const HelloMessage &message,
                    const ReceivedFrame &frame, uint32_t nowMillis);
+  // A RELAYED_HELLO: emits relayed_hello and passes it on to the listener. Its source is not a
+  // neighbor, and the quality of the frame is that of the node that relayed it.
+  void handleRelayedHello(const FrameHeader &header, const HelloMessage &message,
+                          uint32_t nowMillis);
+
+  // Keeps a new HELLO or RELAYED_HELLO to relay it after a random wait of up to
+  // maximumDelayMillis. A copy from the same source replaces the one that waits; with every place
+  // taken, the copy kept longest leaves.
+  void offerRelay(const FrameHeader &header, const uint8_t *body, size_t length,
+                  uint32_t maximumDelayMillis, uint32_t nowMillis);
+  // Takes the copy whose wait ended first. Returns false when no wait has ended.
+  bool takeDueRelay(uint32_t nowMillis, RelayCopy &copy);
+  // Drops every copy that waits, as a run or a hold asks.
+  void discardRelays();
 
 private:
+  struct PendingRelay {
+    RelayCopy copy;
+    uint32_t offeredMillis;
+    uint32_t dueMillis;
+    bool used;
+  };
+
+  PendingRelay &placeForRelay(uint16_t source);
   void endHold(uint32_t nowMillis);
   void scheduleResumption(uint32_t nowMillis);
   uint32_t holdRemainingMillis(uint32_t nowMillis) const;
@@ -81,6 +117,7 @@ private:
   bool held_ = false;
   uint32_t holdStartMillis_ = 0;
   uint32_t holdDurationMillis_ = 0;
+  PendingRelay relays_[RELAY_PENDING_COPIES] = {};
 };
 
 } // namespace firmware

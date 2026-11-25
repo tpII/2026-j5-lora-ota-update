@@ -80,6 +80,9 @@ void writeTransmissionEvent(EventSink &events, const FrameDescription &descripti
   case MessageType::Report:
     event["version"] = description.version;
     break;
+  case MessageType::RelayedHello:
+    setNodeId(event, "src", description.source);
+    break;
   case MessageType::Hello:
   case MessageType::EchoRequest:
   case MessageType::EchoReply:

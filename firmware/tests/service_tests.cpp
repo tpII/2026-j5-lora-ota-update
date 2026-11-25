@@ -1,6 +1,7 @@
 // Host tests of the services, the activation controller and the events of the node: what each one
 // decides and the exact console lines it writes.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -124,7 +125,7 @@ J5_HOST_TEST(testNodeEvents) {
   writeBootEvent(events, 0x3A7F, BoardModel::HeltecV2, 3);
   CHECK(console.output.text() == std::string(R"({"t":12,"ev":"boot","id":"3A7F","model":"V2",)") +
                                      R"("epoch":3,"firmware":")" + FIRMWARE_VERSION +
-                                     R"(","protocol":2,"key":"default","operator_key":"default"})");
+                                     R"(","protocol":3,"key":"default","operator_key":"default"})");
   console.clear();
 
   writeStatusEvent(events, 0x3A7F, BoardModel::HeltecV43, 3, NodeCounters{10, 20, 1, 200000});
@@ -207,15 +208,25 @@ J5_HOST_TEST(testNodeEvents) {
 // ---------------------------------------------------------------------------------------------
 // Presence
 
-// Records the HELLO messages of the neighbors that presence passes on.
+// Records the HELLO and RELAYED_HELLO messages that presence passes on.
 class RecordingHelloListener : public HelloListener {
 public:
   std::vector<std::string> hellos;
 
   void onNeighborHello(uint16_t source, const AnnouncedState &announced,
                        uint32_t nowMillis) override {
+    record("", source, announced, nowMillis);
+  }
+  void onRelayedHello(uint16_t source, const AnnouncedState &announced,
+                      uint32_t nowMillis) override {
+    record("relayed ", source, announced, nowMillis);
+  }
+
+private:
+  void record(const char *kind, uint16_t source, const AnnouncedState &announced,
+              uint32_t nowMillis) {
     char text[48];
-    std::snprintf(text, sizeof(text), "%04X v%u at %u", source,
+    std::snprintf(text, sizeof(text), "%s%04X v%u at %u", kind, source,
                   static_cast<unsigned>(announced.version), static_cast<unsigned>(nowMillis));
     hellos.push_back(text);
   }
@@ -296,6 +307,63 @@ J5_HOST_TEST(testPresenceHelloEvents) {
   CHECK(sent.announced.version == 1 && sent.announced.available == 2);
   CHECK(sent.neighbors[0].id == 0x3A7F && sent.neighbors[0].rssi == -72);
   CHECK(sent.neighbors[1].id == 0x00F4 && sent.neighbors[1].rssi == -90);
+}
+
+// A RELAYED_HELLO brings the state of a farther node: its event has the fields of hello without
+// the quality of the frame, which is that of the node that relayed it, and it leaves the neighbor
+// table alone.
+J5_HOST_TEST(testPresenceRelayedHelloEvents) {
+  PresenceNode node;
+  node.console.output.millis = 1500;
+  const FrameHeader header =
+      frameHeader(MessageType::RelayedHello, 0x3A7F, BROADCAST_NODE_ID, 2, 18);
+  node.presence.handleRelayedHello(header, neighborHello(), 1500);
+  CHECK(node.console.output.text() ==
+        R"({"t":1500,"ev":"relayed_hello","src":"3A7F","epoch":2,"seq":18,"model":"V4.3",)"
+        R"("version":3,"available":4,"vm_fault":"division_by_zero","vm_failing":true,"tx":120,)"
+        R"("neighbors":[{"id":"1A2B","rssi":-70,"snr":6.25},)"
+        R"({"id":"00F4","rssi":-101,"snr":-3.5}]})"
+        "\nhello 3A7F relayed");
+  CHECK(node.listener.hellos.size() == 1 && node.listener.hellos[0] == "relayed 3A7F v3 at 1500");
+  CHECK(node.neighbors.neighbors(1500).size() == 0);
+}
+
+// The copies that wait to be relayed: one per source, the newest replacing the one that waits,
+// the oldest leaving when every place is taken, and the first wait to end going out first.
+J5_HOST_TEST(testPresenceRelayCopies) {
+  PresenceNode node;
+  PresenceService &presence = node.presence;
+  const uint8_t body[] = {0x01, 0x02, 0x03};
+  RelayCopy copy{};
+  CHECK(!presence.takeDueRelay(0, copy));
+
+  presence.offerRelay(frameHeader(MessageType::Hello, 0x0001, BROADCAST_NODE_ID, 1, 10), body,
+                      sizeof(body), 0, 100);
+  presence.offerRelay(frameHeader(MessageType::RelayedHello, 0x0001, BROADCAST_NODE_ID, 1, 11),
+                      body, 2, 0, 200);
+  CHECK(presence.takeDueRelay(200, copy));
+  CHECK(copy.source == 0x0001 && copy.epoch == 1 && copy.sequence == 11 && copy.length == 2);
+  CHECK(copy.body[0] == 0x01 && copy.body[1] == 0x02);
+  CHECK(!presence.takeDueRelay(200, copy));
+
+  // With every place taken, source 1, kept longest, leaves for the last one; the waits end in the
+  // order of the offers.
+  for (uint16_t source = 1; source <= RELAY_PENDING_COPIES + 1; ++source) {
+    presence.offerRelay(frameHeader(MessageType::Hello, source, BROADCAST_NODE_ID, 1, 1), body,
+                        sizeof(body), 0, 1000 + source);
+  }
+  std::vector<uint16_t> sources;
+  while (presence.takeDueRelay(2000, copy)) {
+    sources.push_back(copy.source);
+  }
+  CHECK(sources.size() == RELAY_PENDING_COPIES);
+  CHECK(sources.front() == 2 && sources.back() == RELAY_PENDING_COPIES + 1);
+  CHECK(std::find(sources.begin(), sources.end(), 1) == sources.end());
+
+  presence.offerRelay(frameHeader(MessageType::Hello, 0x0002, BROADCAST_NODE_ID, 1, 2), body,
+                      sizeof(body), 0, 3000);
+  presence.discardRelays();
+  CHECK(!presence.takeDueRelay(4000, copy));
 }
 
 // The hold of the HELLO messages, on a node connected as on the board.

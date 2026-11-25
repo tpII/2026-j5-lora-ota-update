@@ -27,11 +27,12 @@ constexpr size_t FRAME_OWNER_COUNT = static_cast<size_t>(FrameOwner::Resend) + 1
 struct FrameDescription {
   MessageType type;
   uint16_t destination;
-  uint16_t sequence;
-  uint16_t run;     // TEST: the run
-  uint16_t index;   // TEST: position in the run; FRAGMENT: index in the image
-  uint32_t version; // FRAGMENT and REPORT: version of the image
-  uint8_t tag;      // chosen by the owner; no event reports it
+  uint16_t sequence; // RELAYED_HELLO: that of the origin
+  uint16_t source;   // RELAYED_HELLO: the origin; the node itself for every other type
+  uint16_t run;      // TEST: the run
+  uint16_t index;    // TEST: position in the run; FRAGMENT: index in the image
+  uint32_t version;  // FRAGMENT and REPORT: version of the image
+  uint8_t tag;       // chosen by the owner; no event reports it
 };
 
 struct QueuedFrame {

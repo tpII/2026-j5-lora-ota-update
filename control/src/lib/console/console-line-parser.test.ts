@@ -54,7 +54,7 @@ describe("parseConsoleLine with the lines of the firmware", () => {
       model: "V2",
       epoch: 3,
       firmware: "0.2.0",
-      protocol: 2,
+      protocol: 3,
       key: "default",
       operator_key: "default",
     });
@@ -67,15 +67,23 @@ describe("parseConsoleLine with the lines of the firmware", () => {
 
   it("reads the neighbors reported in a HELLO", () => {
     const hello = eventOf(
-      firmwareLine(
-        (object) =>
-          object.ev === "hello" && Array.isArray(object.neighbors) && object.neighbors.length > 1,
-      ),
+      firmwareLine((object) => object.ev === "hello" && object.src === "3A7F" && object.seq === 17),
     );
     expect(hello.ev === "hello" ? hello.neighbors : null).toEqual([
       { id: "1A2B", rssi: -70, snr: 6.25 },
       { id: "00F4", rssi: -101, snr: -3.5 },
     ]);
+  });
+
+  it("reads a relayed HELLO without link quality, and the origin of its transmission", () => {
+    const relayed = eventOf(
+      firmwareLine((object) => object.ev === "relayed_hello" && object.seq === 18),
+    );
+    expect(relayed).toMatchObject({ ev: "relayed_hello", src: "3A7F", version: 3, available: 4 });
+    expect(relayed).not.toHaveProperty("rssi");
+    expect(
+      eventOf(firmwareLine((object) => object.ev === "tx" && object.type === "relayed_hello")),
+    ).toMatchObject({ src: expect.any(String) });
   });
 
   it("reads the transfer fields", () => {

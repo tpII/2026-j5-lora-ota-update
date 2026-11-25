@@ -128,6 +128,11 @@ function describeContract(contract) {
     Number.isInteger(frame.trackedSources) && frame.trackedSources > 0,
     "frame.trackedSources must be a positive integer",
   );
+  ensure(
+    Number.isInteger(frame.trackedSourceExpiryMilliseconds) &&
+      frame.trackedSourceExpiryMilliseconds > 0,
+    "frame.trackedSourceExpiryMilliseconds must be a positive integer",
+  );
 
   const maximumImageSize = image.headerSize + vm.programCapacity + image.signatureSize;
   const minimumImageSize = image.headerSize + image.minimumProgramSize + image.signatureSize;
@@ -155,6 +160,13 @@ function describeContract(contract) {
   ensure(maximumHelloSize <= maximumPayloadSize, "the largest HELLO does not fit a frame");
   ensureAscending(hello.offsets, hello.fixedSize, "hello.offsets");
   ensureAscending(hello.neighborOffsets, hello.neighborSize, "hello.neighborOffsets");
+  ensure(
+    Number.isInteger(hello.relay.maximumDelayTimesOnAir) &&
+      hello.relay.maximumDelayTimesOnAir > 0 &&
+      Number.isInteger(hello.relay.pendingCopies) &&
+      hello.relay.pendingCopies > 0,
+    "hello.relay must give positive integers",
+  );
   const vmFaultMask = numberOf(hello.vmStatus.faultMask, "hello.vmStatus.faultMask");
   const vmFailingBit = numberOf(hello.vmStatus.failingBit, "hello.vmStatus.failingBit");
   ensure((vmFaultMask & vmFailingBit) === 0, "the vm byte fields overlap");
@@ -503,6 +515,13 @@ function describeContract(contract) {
       "Sources whose last frame a node remembers to discard repeated frames; a full table replaces " +
       "the source heard least recently.",
   });
+  constant("TRACKED_SOURCE_EXPIRY", "uint32_t", frame.trackedSourceExpiryMilliseconds, {
+    unit: "ms",
+    cppOnly: true,
+    comment:
+      "A source leaves the duplicate filter when no frame of it is accepted for this long, so that " +
+      "a node that lost its stored epoch is heard again.",
+  });
   definitions.push({
     kind: "enum",
     typeName: "MessageType",
@@ -550,6 +569,15 @@ function describeContract(contract) {
     hello.neighborOffsets,
     "Offsets in each neighbor entry, which follow the fixed part.",
   );
+  constant("RELAY_DELAY_TIMES_ON_AIR", "uint32_t", hello.relay.maximumDelayTimesOnAir, {
+    comment:
+      "A node relays a new HELLO after a random wait of up to this many times on air of the " +
+      "longest RELAYED_HELLO with its radio settings.",
+  });
+  constant("RELAY_PENDING_COPIES", "size_t", hello.relay.pendingCopies, {
+    cppOnly: true,
+    comment: "Copies that wait to be relayed, one per source; a new source replaces the oldest.",
+  });
   constant("VM_STATUS_FAULT_MASK", "uint8_t", vmFaultMask, {
     format: "hex2",
     cppOnly: true,
@@ -2438,6 +2466,10 @@ const DOCUMENT_MENTIONS = {
     "({DEFAULT_FRAGMENT_SIZE} bytes por defecto)",
     "`tag` contiene los primeros {FRAME_TAG_SIZE} bytes de HMAC-SHA256",
     "La tabla admite {MAXIMUM_TRACKED_SOURCES} orígenes",
+    "Un origen del que no se acepta ningún paquete durante {TRACKED_SOURCE_EXPIRY_MS/1000} s se olvida",
+    "un byte con la versión del protocolo (hoy `0x0{PROTOCOL_VERSION}`)",
+    "entre 0 y {RELAY_DELAY_TIMES_ON_AIR} veces el tiempo de aire de un `RELAYED_HELLO` con {MAXIMUM_NEIGHBORS} vecinos",
+    "Las copias esperan en {RELAY_PENDING_COPIES} lugares, uno por origen",
     "El cuerpo ocupa {HELLO_FIXED_SIZE} bytes más {HELLO_NEIGHBOR_SIZE} por vecino.",
     "si su largo no es `{REPORT_FIXED_SIZE} + ⌈count / 8⌉`",
     "Cada nodo emite un HELLO cada {HELLO_PERIOD_MS/1000} s, con una variación aleatoria de ±{HELLO_JITTER_MS*100/HELLO_PERIOD_MS} %",

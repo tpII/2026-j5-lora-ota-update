@@ -15,11 +15,12 @@ namespace firmware {
 
 enum class BodyCheck : uint8_t { Valid, UnknownType, Invalid };
 
-// The decoded body of a received frame. type tells which member holds it.
+// The decoded body of a received frame. type tells which member holds it; a RELAYED_HELLO carries
+// the body of the HELLO it copies.
 struct MessageBody {
   MessageType type;
   union {
-    HelloMessage hello;
+    HelloMessage hello; // HELLO and RELAYED_HELLO
     EchoRequestMessage echoRequest;
     EchoReplyMessage echoReply;
     TestMessage test;

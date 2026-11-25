@@ -14,11 +14,11 @@ namespace firmware {
 
 // The active version and the VM that runs it (docs/protocol/frame.md, "Activación", and
 // docs/adrs/0011-implicit-activation-without-rollback.md). It holds the activation rule for its
-// three causes, the console, a HELLO and a neighbor that already runs the version: the available
-// image becomes active only when its version is newer than the active one. As the listener of the
-// transfer it hears when the available version changes and when a neighbor runs it, and it asks
-// the presence service for an immediate HELLO whenever what the HELLO announces changes. It
-// schedules the ticks and emits activation, vm, vm_print, vm_fault and program.
+// four causes, the console, a HELLO, a RELAYED_HELLO and a neighbor that already runs the version:
+// the available image becomes active only when its version is newer than the active one. As the
+// listener of the transfer it hears when the available version changes and when another node runs
+// it, and it asks the presence service for an immediate HELLO whenever what the HELLO announces
+// changes. It schedules the ticks and emits activation, vm, vm_print, vm_fault and program.
 class ActivationController : public TransferListener {
 public:
   void begin(EventSink &events, const TransferService &transfer, PresenceService &presence);
@@ -31,8 +31,8 @@ public:
   // The activation rule: when the version of the available image of the transfer is newer than
   // the active one, loads its program, emits activation and vm, asks for an immediate HELLO and
   // runs the first tick at once; the next ones follow every VM_TICK_PERIOD_MS. Returns false,
-  // without any event, when the version is not newer. source is the node of a HELLO or a neighbor
-  // cause; a console cause has none.
+  // without any event, when the version is not newer. source is the node of a HELLO, a
+  // RELAYED_HELLO or a neighbor cause; a console cause has none.
   bool activateAvailable(ActivationCause cause, uint16_t source, uint32_t nowMillis);
 
   // TransferListener.

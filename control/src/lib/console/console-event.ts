@@ -242,6 +242,8 @@ const transmissionEventSchema = z
     index: optional(numberSchema),
     /** Only in "fragment" and "report": version of the image. */
     version: optional(numberSchema),
+    /** Only in "relayed_hello": the node whose HELLO was relayed; seq is its sequence. */
+    src: optional(nodeIdentifierSchema),
   })
   .check(
     z.refine(
@@ -256,10 +258,13 @@ const transmissionEventSchema = z
     z.refine((event) => event.type !== "report" || event.version !== undefined, {
       error: "una transmisión de tipo report debe incluir version",
     }),
+    z.refine((event) => event.type !== "relayed_hello" || event.src !== undefined, {
+      error: "una transmisión de tipo relayed_hello debe incluir src",
+    }),
   );
 
-const helloEventSchema = z.extend(eventHeaderSchema, {
-  ev: z.literal("hello"),
+/** What a HELLO announces about the node that sent it, in hello and relayed_hello. */
+const announcedStateFields = {
   src: nodeIdentifierSchema,
   epoch: numberSchema,
   seq: numberSchema,
@@ -272,13 +277,31 @@ const helloEventSchema = z.extend(eventHeaderSchema, {
   vm_failing: booleanSchema,
   /** Packets transmitted by the sender since it booted. */
   tx: numberSchema,
+};
+
+/** How the sender of a HELLO hears each of its own neighbors. */
+const helloNeighborsSchema = z.array(helloNeighborReportSchema, {
+  error: 'una lista de objetos { "id", "rssi", "snr" }',
+});
+
+/** A HELLO heard directly: its sender is a neighbor of the node. */
+const helloEventSchema = z.extend(eventHeaderSchema, {
+  ev: z.literal("hello"),
+  ...announcedStateFields,
   rssi: numberSchema,
   snr: numberSchema,
   ferr: numberSchema,
-  /** How the sender hears each of its own neighbors. */
-  neighbors: z.array(helloNeighborReportSchema, {
-    error: 'una lista de objetos { "id", "rssi", "snr" }',
-  }),
+  neighbors: helloNeighborsSchema,
+});
+
+/**
+ * A RELAYED_HELLO: the HELLO of a node that another node relayed. It carries no link quality, since
+ * the frame came from the node that relayed it.
+ */
+const relayedHelloEventSchema = z.extend(eventHeaderSchema, {
+  ev: z.literal("relayed_hello"),
+  ...announcedStateFields,
+  neighbors: helloNeighborsSchema,
 });
 
 const echoServedEventSchema = z.extend(eventHeaderSchema, {
@@ -517,7 +540,10 @@ const activationEventSchema = z.extend(eventHeaderSchema, {
   version: numberSchema,
   previous: numberSchema,
   cause: activationCauseSchema,
-  /** With "hello" and "neighbor": the neighbor that announced the version; otherwise null. */
+  /**
+   * With "hello", "relayed_hello" and "neighbor": the node that announced the version; otherwise
+   * null.
+   */
   src: nodeIdentifierOrNullSchema,
 });
 
@@ -552,6 +578,7 @@ export const consoleEventSchema = z.discriminatedUnion("ev", [
   neighborEventSchema,
   transmissionEventSchema,
   helloEventSchema,
+  relayedHelloEventSchema,
   echoServedEventSchema,
   echoEventSchema,
   echoLostEventSchema,
@@ -589,6 +616,7 @@ export type EchoEvent = ConsoleEventOf<"echo">;
 export type EchoLostEvent = ConsoleEventOf<"echo_lost">;
 export type RunEndEvent = ConsoleEventOf<"run_end">;
 export type HelloEvent = ConsoleEventOf<"hello">;
+export type RelayedHelloEvent = ConsoleEventOf<"relayed_hello">;
 export type NeighborEvent = ConsoleEventOf<"neighbor">;
 export type FragmentReceptionEvent = ConsoleEventOf<"fragment_rx">;
 export type ReportSentEvent = ConsoleEventOf<"report_sent">;

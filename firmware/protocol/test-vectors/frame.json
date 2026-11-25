@@ -1,6 +1,6 @@
 {
   "networkKey": "bichofeo",
-  "protocolVersion": 2,
+  "protocolVersion": 3,
   "frames": [
     {
       "name": "echo request to one node",
@@ -10,7 +10,7 @@
       "epoch": 7,
       "sequence": 513,
       "body": "2a00",
-      "frame": "027f3a2b1a0701022a008795412f8b5ab200"
+      "frame": "027f3a2b1a0701022a0068bfe6667bd0fc1a"
     },
     {
       "name": "broadcast with an empty body",
@@ -20,7 +20,17 @@
       "epoch": 255,
       "sequence": 65535,
       "body": "",
-      "frame": "01f400ffffffffff193eb21896dd06ee"
+      "frame": "01f400ffffffffff6ef46613fd59e4c7"
+    },
+    {
+      "name": "relayed hello with the header of its origin",
+      "type": "0x04",
+      "source": "0x5C21",
+      "destination": "0xFFFF",
+      "epoch": 12,
+      "sequence": 40,
+      "body": "010000000000000000000000000000",
+      "frame": "04215cffff0c28000100000000000000000000000000008523ced0a1648406"
     }
   ]
 }

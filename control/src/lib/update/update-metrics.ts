@@ -161,13 +161,14 @@ export interface UpdateMetrics {
 
 /**
  * Every node an event names, for the default node set, with the host time at which it was last
- * heard: the console and the HELLO sender now, a `neighbor` entry when its last packet arrived.
+ * heard: the console and the sender of a HELLO or RELAYED_HELLO now, a `neighbor` entry when its
+ * last packet arrived.
  */
 function nodesNamedBy(
   entry: NodeConsoleEvent,
 ): { readonly id: NodeIdentifier; readonly hostTime: number }[] {
   const { node, event, hostTime } = entry;
-  if (event.ev === "hello") {
+  if (event.ev === "hello" || event.ev === "relayed_hello") {
     return [node, event.src, ...event.neighbors.map((neighbor) => neighbor.id)].map((id) => ({
       id,
       hostTime,
@@ -189,7 +190,7 @@ interface TransmissionSample {
 }
 
 /**
- * The `tx` counter a HELLO or `status` reports, with the epoch of the node, and a boot as a
+ * The `tx` counter a HELLO, RELAYED_HELLO or `status` reports, with the epoch of the node, and a boot as a
  * counter at 0. A `neighbor` event repeats the counter of a HELLO heard up to the neighbor expiry
  * before, so it is no sample.
  */
@@ -199,6 +200,7 @@ function transmissionSampleOf(
   const { event, hostTime } = entry;
   switch (event.ev) {
     case "hello":
+    case "relayed_hello":
       return { id: event.src, sample: { hostTime, epoch: event.epoch, count: event.tx } };
     case "status":
       return { id: entry.node, sample: { hostTime, epoch: event.epoch, count: event.tx } };

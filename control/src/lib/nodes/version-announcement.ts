@@ -1,8 +1,8 @@
 /**
  * Which events tell the active or the available version of a node. The node state applies them to
  * the node whose console emitted them (node-update-state.ts); the update metrics apply them to
- * every node they name, the neighbors of a HELLO or `neighbor` event included
- * (update/update-metrics.ts).
+ * every node they name, the senders of a HELLO or RELAYED_HELLO and the neighbors of a `neighbor`
+ * event included (update/update-metrics.ts).
  */
 import type { ConsoleEvent, NodeIdentifier } from "$lib/console/console-event.ts";
 import { neighborLastHeardHostTime } from "./neighbor-table.ts";
@@ -43,13 +43,17 @@ export function ownAnnouncedVersionsOf(event: ConsoleEvent): AnnouncedVersions |
 
 /**
  * What an event, emitted by the console of `node` and received at `hostTime`, tells about the
- * versions of every node: its own, or those of the neighbor a HELLO or `neighbor` event describes.
+ * versions of every node: its own, those of the neighbor a HELLO or `neighbor` event describes, or
+ * those of the farther node a RELAYED_HELLO describes.
  */
 export function versionAnnouncementsOf(
   node: NodeIdentifier,
   event: ConsoleEvent,
   hostTime: number,
 ): VersionAnnouncement[] {
+  if (event.ev === "relayed_hello") {
+    return [{ id: event.src, hostTime, active: event.version, available: event.available }];
+  }
   if (event.ev === "hello" || event.ev === "neighbor") {
     return [
       {

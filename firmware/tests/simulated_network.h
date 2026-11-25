@@ -47,14 +47,17 @@ struct SimulatedNode {
 
 // The air between nodes under test, in place of their radios. A pass serves every node as the main
 // loop of NodeApplication does: its transmitter and then its timers. A frame that a node starts is
-// on the air for its time on air by the formula, ends in the same pass and reaches every other
-// node at once, unless the medium loses it.
+// on the air for its time on air by the formula, ends in the same pass and reaches at once every
+// other node that hears the sender, unless the medium loses it.
 class SimulatedMedium {
 public:
   explicit SimulatedMedium(std::initializer_list<SimulatedNode *> nodes) : nodes_(nodes) {}
 
   // Returns true for a frame that the medium loses, for every receiver.
   std::function<bool(const SimulatedNode &sender, const firmware::QueuedFrame &frame)> loses;
+  // Returns false for a receiver out of the range of the sender; without it, every node hears
+  // every other.
+  std::function<bool(const SimulatedNode &sender, const SimulatedNode &receiver)> hears;
   float rssi = -60.0f;
   float snr = 8.0f;
 

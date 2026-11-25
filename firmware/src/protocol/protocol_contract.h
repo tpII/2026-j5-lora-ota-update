@@ -14,7 +14,7 @@ namespace firmware {
 
 // Version of the frame protocol (docs/protocol/frame.md). It enters the authentication tag, and the
 // boot event reports it as protocol.
-constexpr uint8_t PROTOCOL_VERSION = 2;
+constexpr uint8_t PROTOCOL_VERSION = 3;
 
 // -------------------------------------------------------------------------------------------------
 // Console vocabularies (docs/protocol/console.md)
@@ -29,6 +29,7 @@ enum class ConsoleEvent : uint8_t {
   Neighbor,
   Tx,
   Hello,
+  RelayedHello,
   EchoServed,
   Echo,
   EchoLost,
@@ -54,7 +55,7 @@ enum class ConsoleEvent : uint8_t {
   Program,
   Error,
 };
-constexpr size_t CONSOLE_EVENT_COUNT = 32;
+constexpr size_t CONSOLE_EVENT_COUNT = 33;
 
 // Name as the console writes it, or nullptr for a value outside the enumeration.
 constexpr const char *consoleEventName(ConsoleEvent event) {
@@ -75,6 +76,8 @@ constexpr const char *consoleEventName(ConsoleEvent event) {
     return "tx";
   case ConsoleEvent::Hello:
     return "hello";
+  case ConsoleEvent::RelayedHello:
+    return "relayed_hello";
   case ConsoleEvent::EchoServed:
     return "echo_served";
   case ConsoleEvent::Echo:
@@ -188,6 +191,7 @@ constexpr const char *burstCauseName(BurstCause cause) {
 enum class ActivationCause : uint8_t {
   Console,
   Hello,
+  RelayedHello,
   Neighbor,
 };
 
@@ -198,6 +202,8 @@ constexpr const char *activationCauseName(ActivationCause cause) {
     return "console";
   case ActivationCause::Hello:
     return "hello";
+  case ActivationCause::RelayedHello:
+    return "relayed_hello";
   case ActivationCause::Neighbor:
     return "neighbor";
   }
@@ -407,11 +413,16 @@ constexpr size_t FRAME_SEQUENCE_OFFSET = 6;
 // source heard least recently.
 constexpr size_t MAXIMUM_TRACKED_SOURCES = 16;
 
+// A source leaves the duplicate filter when no frame of it is accepted for this long, so that a
+// node that lost its stored epoch is heard again.
+constexpr uint32_t TRACKED_SOURCE_EXPIRY_MS = 60000;
+
 // Field type of the frame header, with the names of the tx event.
 enum class MessageType : uint8_t {
   Hello = 0x01,
   EchoRequest = 0x02,
   EchoReply = 0x03,
+  RelayedHello = 0x04,
   Test = 0x10,
   Fragment = 0x20,
   Report = 0x21,
@@ -426,6 +437,8 @@ constexpr const char *messageTypeName(MessageType type) {
     return "echo_request";
   case MessageType::EchoReply:
     return "echo_reply";
+  case MessageType::RelayedHello:
+    return "relayed_hello";
   case MessageType::Test:
     return "test";
   case MessageType::Fragment:
@@ -566,6 +579,13 @@ constexpr size_t HELLO_NEIGHBOR_COUNT_OFFSET = 14;
 constexpr size_t HELLO_NEIGHBOR_ID_OFFSET = 0;
 constexpr size_t HELLO_NEIGHBOR_RSSI_OFFSET = 2;
 constexpr size_t HELLO_NEIGHBOR_SNR_OFFSET = 3;
+
+// A node relays a new HELLO after a random wait of up to this many times on air of the longest
+// RELAYED_HELLO with its radio settings.
+constexpr uint32_t RELAY_DELAY_TIMES_ON_AIR = 4;
+
+// Copies that wait to be relayed, one per source; a new source replaces the oldest.
+constexpr size_t RELAY_PENDING_COPIES = 4;
 
 // Bits of the byte vm of the HELLO with the code of the last VmFault since the activation.
 constexpr uint8_t VM_STATUS_FAULT_MASK = 0x07;

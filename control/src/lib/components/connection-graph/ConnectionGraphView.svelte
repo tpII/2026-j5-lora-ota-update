@@ -41,6 +41,7 @@
     selected: "bg-neon-shade-strong shadow-neon ring-2 ring-neon",
     connected: "bg-neon-shade ring-1 ring-neon/80",
     heard: "bg-sunken ring-1 ring-line-strong",
+    relayed: "bg-sunken border border-dashed border-line-strong",
   } as const;
 
   const graph = $derived(panel.connectionGraph);
@@ -375,6 +376,10 @@
       <span class="size-3 rounded-full {NODE_LOOKS.heard}" aria-hidden="true"></span>Escuchado por la radio
     </li>
     <li class="flex items-center gap-1.5">
+      <span class="size-3 rounded-full {NODE_LOOKS.relayed}" aria-hidden="true"></span>Conocido por un HELLO
+      retransmitido
+    </li>
+    <li class="flex items-center gap-1.5">
       <span class="size-1.5 rounded-full bg-warn" aria-hidden="true"></span>Versión disponible sin activar
     </li>
     <li class="flex items-center gap-1.5">
@@ -467,7 +472,9 @@
             ? `size-14 rounded-xl text-sm text-neon-bright ${NODE_LOOKS.selected}`
             : node.connected
               ? `size-11 rounded-lg text-xs text-neon ${NODE_LOOKS.connected} group-hover:ring-neon`
-              : `size-10 rounded-full text-xs text-muted ${NODE_LOOKS.heard} group-hover:text-neon group-hover:ring-neon/60`}"
+              : node.source === "relayed"
+                ? `size-10 rounded-full text-xs text-muted ${NODE_LOOKS.relayed} group-hover:border-neon/60 group-hover:text-neon`
+                : `size-10 rounded-full text-xs text-muted ${NODE_LOOKS.heard} group-hover:text-neon group-hover:ring-neon/60`}"
         >
           {modelGlyph(node)}
           {#if hasActivationPending(node)}

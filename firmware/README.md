@@ -68,7 +68,7 @@ Con el par por defecto, cualquiera que tenga el repositorio puede firmar una ima
 | | `time_on_air` | Fórmula de Semtech del tiempo de aire |
 | `src/network/` | `frame` | Formato de la trama y etiqueta HMAC-SHA256 con libsodium; `SequenceSource`, que numera las tramas del nodo |
 | | `node_identity` | Identificador, época guardada en la flash y secuencia |
-| | `duplicate_filter` | Descarte de repetidos por origen, época y secuencia |
+| | `duplicate_filter` | Descarte de repetidos por origen, época y secuencia, con las épocas en módulo 256 y el olvido de un origen a los 60 s |
 | | `neighbor_table` | Tabla de vecinos: cada lectura toma la hora y antes descarta los vencidos |
 | | `least_recently_heard.h` | Entrada que se reemplaza cuando una tabla de nodos está llena |
 | | `transmit_queue` | Cola de transmisión: tramas en espera con su dueño, la trama en el aire con sus tiempos y la última enviada, que repite `resend`; le avisa a cada dueño cómo terminó cada trama suya |
@@ -81,7 +81,7 @@ Con el par por defecto, cualquiera que tenga el repositorio puede firmar una ima
 | | `transmission_span.h` | Tramas enviadas una tras otra y tiempo desde el inicio de la primera hasta el fin de la última, para las ráfagas y las corridas |
 | `src/encoding/` | `hex_codec` | Bytes como dígitos hexadecimales: imágenes, clave del operador y evento `program` |
 | | `byte_order.h` | Enteros de varios bytes en orden little-endian |
-| `src/services/` | `presence_service` | HELLO propio y de los vecinos: calendario, suspensión durante una corrida o a pedido del operador, reanudación cuando termina la última corrida y eventos `hello`, `neighbor` y `presence`; le pasa el HELLO de cada vecino a la transferencia |
+| `src/services/` | `presence_service` | HELLO propio y de los vecinos: calendario, suspensión durante una corrida o a pedido del operador, reanudación cuando termina la última corrida, copias que esperan para retransmitirse como `RELAYED_HELLO` y eventos `hello`, `relayed_hello`, `neighbor` y `presence`; le pasa a la transferencia el HELLO de cada vecino y cada `RELAYED_HELLO` |
 | | `echo_service` | Eco: el pedido pendiente y su plazo, las respuestas a los pedidos de otros nodos hasta que salen al aire y los eventos `echo`, `echo_lost` y `echo_served` |
 | | `test_run_service` | Corridas del emisor y del receptor: cuándo termina cada una, el aviso cuando no queda ninguna y los eventos `run_start`, `run_done`, `test_rx` y `run_end` |
 | | `transfer_service` | Transferencia de imágenes: imagen disponible, recepción, ráfagas, reportes dirigidos al nodo y sus eventos; avisa cuándo cambia la versión disponible y cuándo un vecino ya la ejecuta |

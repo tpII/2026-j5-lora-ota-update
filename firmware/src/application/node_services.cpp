@@ -60,8 +60,13 @@ const QueuedFrame *NodeServices::nextFrame(uint32_t nowMillis, const RadioSettin
       enqueueTestFrame();
     } else if (isHelloDue(nowMillis)) {
       enqueueHello(nowMillis);
-    } else if (!isSuspended()) {
+    } else if (isSuspended()) {
+      presence.discardRelays();
+    } else {
       enqueueTransferFrame(nowMillis, settings);
+      if (queue.isEmpty()) {
+        enqueueDueRelay(nowMillis);
+      }
     }
   }
   return queue.isEmpty() ? nullptr : &queue.next();
@@ -93,7 +98,12 @@ bool NodeServices::enqueueMessage(FrameOwner owner, FrameDescription description
     header.destination = description.destination;
     sequences_->assignSequence(header.epoch, header.sequence);
     description.sequence = header.sequence;
+    description.source = nodeId_;
     length = encodeFrame(header, payload, payloadLength, frame);
+    if (description.type == MessageType::Hello) {
+      sentHellos_[nextSentHello_] = SentHello{header.epoch, header.sequence, true};
+      nextSentHello_ = (nextSentHello_ + 1) % REMEMBERED_HELLO_COUNT;
+    }
   }
   return queue.enqueue(frame, length, owner, description, priority);
 }
@@ -118,6 +128,25 @@ void NodeServices::enqueueTestFrame() {
   uint8_t payload[MAXIMUM_PAYLOAD_SIZE];
   const size_t length = runs.buildNextFrame(description, payload);
   enqueueMessage(FrameOwner::TestRun, description, payload, length, false);
+}
+
+void NodeServices::enqueueDueRelay(uint32_t nowMillis) {
+  RelayCopy copy{};
+  if (transfer.isBurstInProgress(nowMillis) || !presence.takeDueRelay(nowMillis, copy)) {
+    return;
+  }
+  // The copy keeps the header of the original, so the duplicate filter of every node that already
+  // has it drops it; only its type tells that it was relayed.
+  const FrameHeader header{static_cast<uint8_t>(MessageType::RelayedHello), copy.source,
+                           BROADCAST_NODE_ID, copy.epoch, copy.sequence};
+  uint8_t frame[MAXIMUM_FRAME_SIZE];
+  const size_t length = encodeFrame(header, copy.body, copy.length, frame);
+  FrameDescription description{};
+  description.type = MessageType::RelayedHello;
+  description.destination = BROADCAST_NODE_ID;
+  description.sequence = copy.sequence;
+  description.source = copy.source;
+  queue.enqueue(frame, length, FrameOwner::Presence, description, false);
 }
 
 void NodeServices::enqueueTransferFrame(uint32_t nowMillis, const RadioSettings &settings) {
@@ -165,7 +194,9 @@ void NodeServices::receive(const ReceivedFrame &frame, uint32_t nowMillis,
     break;
   }
   if (header.source == nodeId_) {
-    writeIdConflictEvent(*events_, header, frame);
+    if (!isOwnRelayedHello(header)) {
+      writeIdConflictEvent(*events_, header, frame);
+    }
     return;
   }
   if (!duplicates_.acceptIfNew(header.source, header.epoch, header.sequence, nowMillis)) {
@@ -173,16 +204,29 @@ void NodeServices::receive(const ReceivedFrame &frame, uint32_t nowMillis,
     return;
   }
 
-  // Every node that this one hears is a neighbor, whoever the frame is for.
+  // Every node that this one hears is a neighbor, whoever the frame is for. The source of a
+  // RELAYED_HELLO is not heard: another node relayed its frame.
   ++receivedCount_;
-  neighbors.recordFrame(header.source, frame.rssi, frame.snr, nowMillis);
+  if (body.type != MessageType::RelayedHello) {
+    neighbors.recordFrame(header.source, frame.rssi, frame.snr, nowMillis);
+  }
   if (header.destination != BROADCAST_NODE_ID && header.destination != nodeId_) {
     return;
+  }
+  if ((body.type == MessageType::Hello || body.type == MessageType::RelayedHello) &&
+      !isSuspended()) {
+    const uint32_t maximumDelayMillis =
+        RELAY_DELAY_TIMES_ON_AIR *
+        computeTimeOnAirMicros(FRAME_OVERHEAD + MAXIMUM_HELLO_SIZE, settings) / 1000;
+    presence.offerRelay(header, payload, payloadLength, maximumDelayMillis, nowMillis);
   }
 
   switch (body.type) {
   case MessageType::Hello:
     presence.handleHello(header, body.hello, frame, nowMillis);
+    break;
+  case MessageType::RelayedHello:
+    presence.handleRelayedHello(header, body.hello, nowMillis);
     break;
   case MessageType::EchoRequest:
     enqueueEchoReply(header, body.echoRequest, frame);
@@ -201,6 +245,18 @@ void NodeServices::receive(const ReceivedFrame &frame, uint32_t nowMillis,
     transfer.handleReport(header, body.report);
     break;
   }
+}
+
+bool NodeServices::isOwnRelayedHello(const FrameHeader &header) const {
+  if (header.type != static_cast<uint8_t>(MessageType::RelayedHello)) {
+    return false;
+  }
+  for (const SentHello &sent : sentHellos_) {
+    if (sent.used && sent.epoch == header.epoch && sent.sequence == header.sequence) {
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace firmware

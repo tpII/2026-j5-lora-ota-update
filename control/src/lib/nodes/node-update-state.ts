@@ -87,7 +87,7 @@ export interface ActivationRecord {
   readonly version: number;
   readonly previous: number;
   readonly cause: ActivationCause;
-  /** Neighbor that announced the version with "hello" and "neighbor"; otherwise null. */
+  /** Node that announced the version with "hello", "relayed_hello" and "neighbor"; otherwise null. */
   readonly source: NodeIdentifier | null;
 }
 

@@ -14,6 +14,7 @@ export const CONSOLE_EVENTS = [
   "neighbor",
   "tx",
   "hello",
+  "relayed_hello",
   "echo_served",
   "echo",
   "echo_lost",
@@ -50,7 +51,7 @@ export const IMAGE_ARRIVALS = ["console", "radio"] as const;
 export const BURST_CAUSES = ["load", "complete", "hello", "report"] as const;
 
 /** Field cause of the activation event. */
-export const ACTIVATION_CAUSES = ["console", "hello", "neighbor"] as const;
+export const ACTIVATION_CAUSES = ["console", "hello", "relayed_hello", "neighbor"] as const;
 
 /** Reason of the image_rejected event and first word of the detail of invalid_image. */
 export const IMAGE_REJECTION_REASONS = ["format", "signature", "program"] as const;
@@ -109,6 +110,7 @@ export const MESSAGE_TYPES = [
   "hello",
   "echo_request",
   "echo_reply",
+  "relayed_hello",
   "test",
   "fragment",
   "report",
@@ -169,6 +171,12 @@ export const HELLO_NEIGHBOR_SIZE = 4;
 
 /** Neighbors that a HELLO lists at most. */
 export const MAXIMUM_NEIGHBORS = 16;
+
+/**
+ * A node relays a new HELLO after a random wait of up to this many times on air of the longest
+ * RELAYED_HELLO with its radio settings.
+ */
+export const RELAY_DELAY_TIMES_ON_AIR = 4;
 
 // -------------------------------------------------------------------------------------------------
 // ECHO_REQUEST and ECHO_REPLY bodies (docs/protocol/frame.md)

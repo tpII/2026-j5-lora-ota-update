@@ -28,8 +28,9 @@ import {
 } from "$lib/image/image-signing.ts";
 import { formatHex } from "$lib/utils/hex.ts";
 import {
+  SimulatedNetwork,
+  SimulatedNode,
   createSimulatedPair,
-  type SimulatedNode,
   type SimulatedNodeBehavior,
 } from "./simulated-node.ts";
 
@@ -320,6 +321,58 @@ describe("SimulatedNode commands", () => {
     clock.advanceBy(2 * HELLO_PERIOD_MILLISECONDS);
     expect(eventsNamed(target, "hello")).toHaveLength(2);
     expect(receiver.versions.active).toBe(0);
+  });
+});
+
+describe("SimulatedNode in a mesh", () => {
+  // A line of three nodes, 00A1 - 00B2 - 00C3: the panel connected to 00A1 learns the state of
+  // 00C3 from the copies that 00B2 relays (docs/adrs/0014-hello-relay-in-the-mesh.md).
+  function setUpLine() {
+    const clock = new ManualTimeSource(START_HOST_TIME);
+    const network = new SimulatedNetwork(clock);
+    const first = new SimulatedNode("00A1", "V2", clock, {}, network);
+    const middle = new SimulatedNode("00B2", "V4.3", clock, {}, network);
+    const last = new SimulatedNode("00C3", "V2", clock, {}, network);
+    network.hears = (sender, receiver) => sender === middle || receiver === middle;
+    return { clock, first, middle, last, observer: record(first) };
+  }
+
+  it("brings the HELLO of a farther node as a relayed HELLO, once", async () => {
+    const { clock, first, middle, last, observer } = setUpLine();
+    const middleRecorder = record(middle);
+    const stops = [first, middle, last].map((node) => node.start(() => 0.5));
+    clock.advanceBy(FIRST_HELLO_MAXIMUM_DELAY_MILLISECONDS + 1000);
+    const relayed = eventsNamed(observer, "relayed_hello");
+    expect(relayed.map((event) => event.src)).toEqual(["00C3"]);
+    expect(eventsNamed(observer, "hello").map((event) => event.src)).toEqual(["00B2"]);
+    // 00B2 relays each end once and drops the copy of 00A1 that 00C3 relays back.
+    const relays = eventsNamed(middleRecorder, "tx").filter(
+      (event) => event.type === "relayed_hello",
+    );
+    expect(relays).toHaveLength(2);
+    expect(new Set(relays.map((event) => event.src))).toEqual(new Set(["00A1", "00C3"]));
+    const duplicates = eventsNamed(middleRecorder, "duplicate");
+    expect(duplicates).toHaveLength(2);
+    expect(new Set(duplicates.map((event) => event.src))).toEqual(new Set(["00A1", "00C3"]));
+
+    // By its second HELLO, 00C3 lists 00B2, so the graph links them; status identifies 00A1.
+    clock.advanceBy(HELLO_PERIOD_MILLISECONDS);
+    await command(first, "status");
+    expect(eventsNamed(observer, "relayed_hello").at(-1)).toMatchObject({
+      src: "00C3",
+      neighbors: [{ id: "00B2" }],
+    });
+    const graph = buildConnectionGraph([observer.state], clock.now());
+    expect(graph.nodes.map((node) => [node.id, node.source])).toEqual([
+      ["00A1", "console"],
+      ["00B2", "neighbor"],
+      ["00C3", "relayed"],
+    ]);
+    expect(graph.links.map((link) => `${link.first}-${link.second}`)).toEqual([
+      "00A1-00B2",
+      "00B2-00C3",
+    ]);
+    stops.forEach((stop) => stop());
   });
 });
 

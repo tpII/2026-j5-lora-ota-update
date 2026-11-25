@@ -12,7 +12,7 @@
 namespace firmware {
 
 // Frames (firmware/protocol/test-vectors/frame.json), authenticated with the network key "bichofeo"
-// and the protocol version 2; the generator checks each tag with the HMAC-SHA256 of Node.
+// and the protocol version 3; the generator checks each tag with the HMAC-SHA256 of Node.
 constexpr const char *FRAME_VECTOR_NETWORK_KEY = "bichofeo";
 
 struct FrameVector {
@@ -35,7 +35,7 @@ constexpr FrameVector FRAME_VECTORS[] = {
         7,
         513,
         "2a00",
-        "027f3a2b1a0701022a008795412f8b5ab200",
+        "027f3a2b1a0701022a0068bfe6667bd0fc1a",
     },
     {
         "broadcast with an empty body",
@@ -45,10 +45,20 @@ constexpr FrameVector FRAME_VECTORS[] = {
         255,
         65535,
         "",
-        "01f400ffffffffff193eb21896dd06ee",
+        "01f400ffffffffff6ef46613fd59e4c7",
+    },
+    {
+        "relayed hello with the header of its origin",
+        0x04,
+        0x5C21,
+        0xFFFF,
+        12,
+        40,
+        "010000000000000000000000000000",
+        "04215cffff0c28000100000000000000000000000000008523ced0a1648406",
     },
 };
-constexpr size_t FRAME_VECTOR_COUNT = 2;
+constexpr size_t FRAME_VECTOR_COUNT = 3;
 
 // Signed image (firmware/protocol/test-vectors/signed-image.json), signed with
 // firmware/protocol/default_operator_key.pem.

@@ -1,6 +1,6 @@
 # Consola
 
-Contrato entre el firmware y el panel de control, versión 2. La consola es la misma en los dos transportes:
+Contrato entre el firmware y el panel de control, versión 3. La consola es la misma en los dos transportes:
 
 - Serie USB a 921600 baudios, 8N1. Cada línea termina en `\n`; el firmware acepta también `\r\n`.
 - WebSocket en `ws://192.168.4.1/console`, a través del punto de acceso del nodo ([ADR 0002](../adrs/0002-wifi-access-point-per-node.md) y [ADR 0003](../adrs/0003-control-panel-as-pwa-over-websocket.md)). Cada mensaje de texto lleva una línea, sin el fin de línea.
@@ -120,15 +120,16 @@ Al terminar cada transmisión.
 
 | Campo | Descripción |
 |---|---|
-| `type` | `"hello"`, `"echo_request"`, `"echo_reply"`, `"test"`, `"fragment"` o `"report"` |
+| `type` | `"hello"`, `"echo_request"`, `"echo_reply"`, `"relayed_hello"`, `"test"`, `"fragment"` o `"report"` |
 | `dst` | Destino de la trama |
-| `seq` | Secuencia de la trama |
+| `seq` | Secuencia de la trama; en `"relayed_hello"`, la del HELLO original |
 | `size` | Largo de la trama completa en bytes |
 | `toa` | Tiempo de aire medido, desde que la radio empieza a transmitir hasta la interrupción de fin |
 | `toa_calc` | Tiempo de aire según la fórmula de Semtech |
 | `run` | Solo en `"test"`: corrida |
 | `index` | Solo en `"test"` y `"fragment"`: posición del paquete en la corrida o índice del fragmento en la imagen |
 | `version` | Solo en `"fragment"` y `"report"`: versión de la imagen |
+| `src` | Solo en `"relayed_hello"`: el nodo cuyo HELLO se retransmitió |
 
 ### `hello`
 
@@ -145,6 +146,17 @@ Al recibir un HELLO.
 | `tx` | Paquetes transmitidos por el emisor desde su arranque |
 | `rssi`, `snr`, `ferr` | Calidad del HELLO recibido |
 | `neighbors` | Lista de objetos `{ "id", "rssi", "snr" }`: cómo escucha el emisor a cada uno de sus vecinos |
+
+### `relayed_hello`
+
+Al recibir un `RELAYED_HELLO`: el HELLO de un nodo que otro nodo retransmitió ([ADR 0014](../adrs/0014-hello-relay-in-the-mesh.md)). Tiene los campos de `hello` menos `rssi`, `snr` y `ferr`, porque la trama la emitió el nodo que retransmitió y no el origen. Su origen no entra en la tabla de vecinos ni en los eventos `neighbor`.
+
+| Campo | Descripción |
+|---|---|
+| `src` | Identificador del nodo que emitió el HELLO original |
+| `epoch`, `seq` | Época y secuencia del HELLO original |
+| `model`, `version`, `available`, `vm_fault`, `vm_failing`, `tx` | Como en `hello` |
+| `neighbors` | Como en `hello`: cómo escucha el origen a cada uno de sus vecinos |
 
 ### `echo_served`
 
@@ -243,7 +255,7 @@ Al descartar un paquete inválido.
 
 ### `id_conflict`
 
-Al recibir un paquete válido cuyo origen es el identificador propio.
+Al recibir un paquete válido cuyo origen es el identificador propio. No lo emite un `RELAYED_HELLO` con la época y la secuencia de uno de los últimos cuatro HELLO del nodo: es su propio HELLO, que otro nodo le devolvió.
 
 | Campo | Descripción |
 |---|---|
@@ -364,8 +376,8 @@ Cuando cambia la versión activa. Lo sigue un `vm`.
 |---|---|
 | `version` | Versión activada |
 | `previous` | Versión activa anterior |
-| `cause` | `"console"` (comando `activate`), `"hello"` (HELLO que la anuncia como activa) o `"neighbor"` (un vecino de la tabla ya la tenía activa al completar la imagen) |
-| `src` | Con `"hello"` y `"neighbor"`: el vecino que la anunció; si no, `null` |
+| `cause` | `"console"` (comando `activate`), `"hello"` (HELLO que la anuncia como activa), `"relayed_hello"` (`RELAYED_HELLO` que la anuncia como activa) o `"neighbor"` (un vecino de la tabla ya la tenía activa al completar la imagen) |
+| `src` | Con `"hello"`, `"relayed_hello"` y `"neighbor"`: el nodo que la anunció; si no, `null` |
 
 ### `program`
 
@@ -435,7 +447,7 @@ Todos los comandos leen los números con la misma gramática: sin signo, en deci
 
 Durante una corrida, `radio` con argumentos, `echo`, `run <cantidad> <largo> <intervalo>` y `resend` responden `error` con motivo `busy`; mientras un eco del nodo espera su respuesta, también `echo` y `run <cantidad> <largo> <intervalo>`. `load_image` y `activate` se aceptan, pero la ráfaga y el HELLO esperan a que termine la suspensión de los HELLO.
 
-Mientras los HELLO están suspendidos, el OLED tampoco se redibuja, para que sus bloqueos de unos 30 ms no demoren las respuestas de eco. Una corrida suspende los HELLO por su cuenta; cuando termina la última corrida que el nodo envía o recibe, los reanuda, salvo que el operador los haya suspendido, y el primero sale entre 1 y 3 s después, como al arrancar.
+Mientras los HELLO están suspendidos, el OLED tampoco se redibuja, para que sus bloqueos de unos 30 ms no demoren las respuestas de eco. Mientras dura la suspensión, el nodo tampoco retransmite los HELLO de otros nodos ([trama](frame.md#retransmisión)). Una corrida suspende los HELLO por su cuenta; cuando termina la última corrida que el nodo envía o recibe, los reanuda, salvo que el operador los haya suspendido, y el primero sale entre 1 y 3 s después, como al arrancar.
 
 ## Métricas que salen de los eventos
 
@@ -445,7 +457,7 @@ Mientras los HELLO están suspendidos, el OLED tampoco se redibuja, para que sus
 | PDR de una corrida | `received / count` de `run_end` |
 | *Goodput* de una corrida | `received × size × 8 / duration`, con `received` de `run_end` en el receptor y `duration` de `run_done` en el emisor, en bits por segundo |
 | M1, tiempo de convergencia | En el panel, desde que envía `load_image` hasta que todos los nodos del grafo de conexiones anuncian la versión como activa. Como la activación la ordena el operador ([ADR 0011](../adrs/0011-implicit-activation-without-rollback.md)), se informa además separado en distribución (hasta que todos la anuncian como disponible) y activación (desde que el panel envía `activate`) |
-| M2, eficiencia de la inundación | Paquetes transmitidos por todos los nodos durante la actualización, según la diferencia de `tx` de sus HELLO, dividido el mínimo teórico: fragmentos de la imagen por cantidad de nodos menos uno. Los `tx` de tipo `"fragment"` y `"report"` dan además la parte que corresponde a la transferencia |
+| M2, eficiencia de la inundación | Paquetes transmitidos por todos los nodos durante la actualización, según la diferencia de `tx` de sus `hello` y `relayed_hello`, dividido el mínimo teórico: fragmentos de la imagen por cantidad de nodos menos uno. Esa diferencia incluye los HELLO y sus retransmisiones; los `tx` de tipo `"fragment"` y `"report"` dan la parte que corresponde a la transferencia |
 | M3, pérdida y reparación | Por receptor: el porcentaje de fragmentos marcados en su primer reporte (`report_sent` con `round` 1, o `report_received`) y la cantidad de rondas de reparación, `reports` de su `image`. Un receptor cuyo `image` trae `reports` en 0 no perdió ningún fragmento |
 | M4, latencia de ida y vuelta | `rtt` de cada `echo`; cada `echo_lost` cuenta como pérdida |
 | M6, calidad de enlace | `rssi` y `snr` de `hello`, `test_rx` y `echo` |

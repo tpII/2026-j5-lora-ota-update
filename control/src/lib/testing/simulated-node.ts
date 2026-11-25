@@ -1,15 +1,17 @@
 /**
  * A node simulated for the tests and for the simulation build of the panel (src/simulation.ts):
  * it answers console commands with the lines the firmware writes (docs/protocol/console.md, with
- * the command table of the contract, CONSOLE_COMMANDS) and exchanges HELLO, ECHO, TEST,
- * FRAGMENT and REPORT frames with the other nodes of its SimulatedNetwork. Each frame takes its
- * time on air on the TimeSource of the network: a ManualTimeSource in the tests, the system clock
- * in the simulation build.
+ * the command table of the contract, CONSOLE_COMMANDS) and exchanges HELLO, RELAYED_HELLO, ECHO,
+ * TEST, FRAGMENT and REPORT frames with the other nodes of its SimulatedNetwork. Each frame takes
+ * its time on air on the TimeSource of the network: a ManualTimeSource in the tests, the system
+ * clock in the simulation build.
  *
- * Simplifications against the firmware: a frame reaches every node of the network on the same
- * frequency and modulation, with the link quality that the behavior of the receiver gives; a
- * receiver checks the format and the program of an image it completes over the radio but not its
- * signature, since the network carries the verified bytes of its sender; and the detail of an
+ * Simplifications against the firmware: a frame reaches every node of the network that hears its
+ * sender on the same frequency and modulation, with the link quality that the behavior of the
+ * receiver gives; only HELLO and RELAYED_HELLO frames go through a duplicate filter; a copy waits
+ * half the longest relay wait, so the tests stay deterministic, and a burst does not postpone it;
+ * a receiver checks the format and the program of an image it completes over the radio but not
+ * its signature, since the network carries the verified bytes of its sender; and the detail of an
  * image rejected for its format is only "format".
  */
 import type {
@@ -87,6 +89,7 @@ import {
   NO_NODE_IDENTIFIER,
   PACKET_DELIVERY_RATIO_DECIMALS,
   REGISTER_VALUE_DETAIL,
+  RELAY_DELAY_TIMES_ON_AIR,
   REPORT_FIXED_SIZE,
   RSSI_DECIMALS,
   SNR_DECIMALS,
@@ -173,10 +176,15 @@ export interface HelloNeighborEntry {
   readonly snr: number;
 }
 
-/** The body of a frame, decoded. */
+/** The body of a frame, decoded. A RELAYED_HELLO carries the body of the HELLO it copies. */
 export type SimulatedFrameBody =
   | {
       readonly type: "hello";
+      readonly announced: AnnouncedState;
+      readonly neighbors: readonly HelloNeighborEntry[];
+    }
+  | {
+      readonly type: "relayed_hello";
       readonly announced: AnnouncedState;
       readonly neighbors: readonly HelloNeighborEntry[];
     }
@@ -213,7 +221,10 @@ export type SimulatedFrameBody =
       readonly missing: readonly number[];
     };
 
-/** A frame on the air: its header, the channel it was sent on and its body. */
+/**
+ * A frame on the air: its header, the channel it was sent on and its body. A RELAYED_HELLO keeps
+ * the source, epoch and sequence of the HELLO it copies.
+ */
 export interface SimulatedFrame {
   readonly source: NodeIdentifier;
   readonly epoch: number;
@@ -306,6 +317,8 @@ function parseRegisterValue(text: string): number | null {
  */
 export class SimulatedNetwork {
   readonly timeSource: TimeSource;
+  /** Whether `receiver` hears `sender`; without it, every node hears every other. */
+  hears: ((sender: SimulatedNode, receiver: SimulatedNode) => boolean) | null = null;
   readonly #nodes = new Set<SimulatedNode>();
   /** Calls scheduled that end in work, such as a frame on the air or a deadline. */
   #scheduledWork = 0;
@@ -324,10 +337,10 @@ export class SimulatedNetwork {
     this.#nodes.add(node);
   }
 
-  /** Delivers a frame that ends now to every other node of the network. */
+  /** Delivers a frame that ends now to every other node of the network that hears the sender. */
   broadcast(sender: SimulatedNode, frame: SimulatedFrame): void {
     for (const node of this.#nodes) {
-      if (node !== sender) {
+      if (node !== sender && (this.hears?.(sender, node) ?? true)) {
         node.receiveFrame(frame);
       }
     }
@@ -409,6 +422,12 @@ interface QueuedTransmission {
   readonly onEnd?: (frame: SimulatedFrame, endHostTime: number) => void;
   /** Sequence of a frame sent again with `resend`. */
   readonly sequence?: number;
+  /** Header of the HELLO that a RELAYED_HELLO copies. */
+  readonly origin?: {
+    readonly source: NodeIdentifier;
+    readonly epoch: number;
+    readonly sequence: number;
+  };
 }
 
 interface Burst {
@@ -589,6 +608,10 @@ export class SimulatedNode implements NodePort {
   #commandChain: Promise<void> = Promise.resolve();
   // Transmission
   readonly #queue: QueuedTransmission[] = [];
+  /** Epoch and sequence of the last HELLO or RELAYED_HELLO accepted from each source. */
+  readonly #lastHelloOf = new Map<NodeIdentifier, { epoch: number; sequence: number }>();
+  /** Cancels the wait of the copy of each source that waits to be relayed. */
+  readonly #pendingRelays = new Map<NodeIdentifier, () => void>();
   #transmitting = false;
   #pumpScheduled = false;
   #sequence = 0;
@@ -774,15 +797,37 @@ export class SimulatedNode implements NodePort {
         return;
       }
     }
+    if (body.type === "hello" || body.type === "relayed_hello") {
+      // The copies of its own HELLO messages come back relayed.
+      if (frame.source === this.identifier) {
+        return;
+      }
+      if (!this.#acceptHelloIfNew(frame)) {
+        this.#emit("duplicate", {
+          src: frame.source,
+          epoch: frame.epoch,
+          seq: frame.sequence,
+          type: body.type,
+        });
+        return;
+      }
+    }
     const quality = (this.behavior.hearing ?? defaultHearing)(frame);
     this.#receivedCount += 1;
-    this.#recordFrame(frame.source, quality);
+    if (body.type !== "relayed_hello") {
+      this.#recordFrame(frame.source, quality);
+    }
     if (frame.destination !== this.identifier && frame.destination !== BROADCAST_IDENTIFIER) {
       return;
     }
     switch (body.type) {
       case "hello":
         this.#receiveHello(frame, body, quality);
+        this.#offerRelay(frame, body);
+        break;
+      case "relayed_hello":
+        this.#receiveRelayedHello(frame, body);
+        this.#offerRelay(frame, body);
         break;
       case "echo_request":
         this.#receiveEchoRequest(frame, body, quality);
@@ -1473,13 +1518,13 @@ export class SimulatedNode implements NodePort {
     destination: NodeIdentifier,
     body: SimulatedFrameBody,
   ): void {
-    if (transmission.sequence === undefined) {
+    if (transmission.sequence === undefined && transmission.origin === undefined) {
       this.#sequence += 1;
     }
     const frame: SimulatedFrame = {
-      source: this.identifier,
-      epoch: this.#epoch,
-      sequence: transmission.sequence ?? this.#sequence,
+      source: transmission.origin?.source ?? this.identifier,
+      epoch: transmission.origin?.epoch ?? this.#epoch,
+      sequence: transmission.origin?.sequence ?? transmission.sequence ?? this.#sequence,
       destination,
       channel: {
         freq: this.#radio.freq,
@@ -1507,6 +1552,7 @@ export class SimulatedNode implements NodePort {
         toa: timeOnAir,
         toa_calc: timeOnAir,
         ...transmissionFields(body),
+        ...(body.type === "relayed_hello" ? { src: frame.source } : {}),
       });
       this.network.broadcast(this, frame);
       transmission.onEnd?.(frame, endHostTime);
@@ -1629,6 +1675,89 @@ export class SimulatedNode implements NodePort {
     ) {
       this.#requestBurst("hello", frame.source, null, this.#fragmentSize);
     }
+  }
+
+  #receiveRelayedHello(
+    frame: SimulatedFrame,
+    body: Extract<SimulatedFrameBody, { type: "relayed_hello" }>,
+  ): void {
+    const announced = body.announced;
+    this.#emit("relayed_hello", {
+      src: frame.source,
+      epoch: frame.epoch,
+      seq: frame.sequence,
+      model: announced.model,
+      version: announced.version,
+      available: announced.available,
+      vm_fault: announced.vmFault,
+      vm_failing: announced.vmFailing,
+      tx: announced.transmitted,
+      neighbors: body.neighbors.map((entry) => ({ ...entry })),
+    });
+    this.#emitLine(`hello ${frame.source} relayed`);
+    // The source does not hear this node: the copy orders the activation but starts no burst.
+    if (
+      announced.version === this.#availableVersion &&
+      this.#availableVersion > this.#activeVersion
+    ) {
+      this.#activate("relayed_hello", frame.source);
+    }
+  }
+
+  /**
+   * Whether a HELLO or RELAYED_HELLO is newer than the last one accepted from its source, as the
+   * duplicate filter of the firmware decides: epochs modulo 2^8, sequences modulo 2^16.
+   */
+  #acceptHelloIfNew(frame: SimulatedFrame): boolean {
+    const last = this.#lastHelloOf.get(frame.source);
+    if (last !== undefined) {
+      const epochDistance = (((frame.epoch - last.epoch) % 256) + 256) % 256;
+      const sequenceDistance = (((frame.sequence - last.sequence) % 65_536) + 65_536) % 65_536;
+      if (
+        epochDistance >= 128 ||
+        (epochDistance === 0 && (sequenceDistance === 0 || sequenceDistance >= 32_768))
+      ) {
+        return false;
+      }
+    }
+    this.#lastHelloOf.set(frame.source, { epoch: frame.epoch, sequence: frame.sequence });
+    return true;
+  }
+
+  /**
+   * Relays a new HELLO or RELAYED_HELLO once, as a RELAYED_HELLO with the header of the original,
+   * unless the node is suspended; a newer copy from the same source replaces the one that waits.
+   */
+  #offerRelay(
+    frame: SimulatedFrame,
+    body: Extract<SimulatedFrameBody, { type: "hello" | "relayed_hello" }>,
+  ): void {
+    if (this.#isSuspended()) {
+      return;
+    }
+    this.#pendingRelays.get(frame.source)?.();
+    const longestCopy = HELLO_FIXED_SIZE + MAXIMUM_NEIGHBORS * HELLO_NEIGHBOR_SIZE;
+    const delay = (RELAY_DELAY_TIMES_ON_AIR * this.#timeOnAirOfBody(longestCopy)) / 2;
+    const cancel = this.network.schedule(() => {
+      this.#pendingRelays.delete(frame.source);
+      this.#enqueue({
+        type: "relayed_hello",
+        origin: { source: frame.source, epoch: frame.epoch, sequence: frame.sequence },
+        // A run or a hold that started meanwhile drops the copy.
+        build: () =>
+          this.#isSuspended()
+            ? null
+            : {
+                destination: BROADCAST_IDENTIFIER,
+                body: {
+                  type: "relayed_hello",
+                  announced: body.announced,
+                  neighbors: body.neighbors,
+                },
+              },
+      });
+    }, delay);
+    this.#pendingRelays.set(frame.source, cancel);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -2250,6 +2379,7 @@ function reportBodyLength(fragmentCount: number): number {
 function bodyLengthOf(body: SimulatedFrameBody): number {
   switch (body.type) {
     case "hello":
+    case "relayed_hello":
       return HELLO_FIXED_SIZE + HELLO_NEIGHBOR_SIZE * body.neighbors.length;
     case "echo_request":
     case "echo_reply":

@@ -29,6 +29,7 @@ const BURST_CAUSE_LABELS: { readonly [Cause in BurstCause]: string } = {
 const ACTIVATION_CAUSE_LABELS: { readonly [Cause in ActivationCause]: string } = {
   console: "orden del operador",
   hello: "HELLO que la anuncia como activa",
+  relayed_hello: "HELLO retransmitido que la anuncia como activa",
   neighbor: "un vecino ya la tenía activa",
 };
 

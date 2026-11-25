@@ -57,6 +57,29 @@ function hello(
   };
 }
 
+/** The RELAYED_HELLO of a node that the connected node does not hear. */
+function relayedHello(
+  source: string,
+  active: number,
+  available: number,
+  neighbors: { id: string; rssi: number; snr: number }[],
+): ConsoleEvent {
+  return {
+    t: 1000,
+    ev: "relayed_hello",
+    src: source,
+    epoch: 1,
+    seq: 1,
+    model: "V4.3",
+    version: active,
+    available,
+    vm_fault: null,
+    vm_failing: false,
+    tx: 1,
+    neighbors,
+  };
+}
+
 describe("buildConnectionGraph", () => {
   it("joins two connected nodes with how each one hears the other", () => {
     const graph = graphAt(47_000);
@@ -127,6 +150,60 @@ describe("buildConnectionGraph", () => {
       firstHearsSecond: { rssi: -101, snr: -7.25, hostTime: now },
       secondHearsFirst: null,
     });
+  });
+
+  it("takes the versions of a farther node from its RELAYED_HELLO, and its links from its list", () => {
+    let state = INITIAL_NODE_STATE;
+    for (const event of readFixtureEvents(UPDATE_ORIGIN_LOG, SENDER_BOOT_HOST_TIME).slice(0, 3)) {
+      state = applyConsoleEvent(state, event.event, event.hostTime);
+    }
+    const now = SENDER_BOOT_HOST_TIME + 1000;
+    // 5C21 hears 3A7F, which hears 9B04, which hears 00C3: 9B04 and 00C3 reach the panel only as
+    // copies that 3A7F relayed.
+    state = applyConsoleEvent(state, hello("3A7F", 0, [{ id: "9B04", rssi: -98, snr: -4 }]), now);
+    state = applyConsoleEvent(
+      state,
+      relayedHello("9B04", 7, 9, [
+        { id: "3A7F", rssi: -97, snr: -3.5 },
+        { id: "00C3", rssi: -80, snr: 2 },
+      ]),
+      now,
+    );
+    state = applyConsoleEvent(state, relayedHello("00C3", 7, 7, []), now);
+    const graph = buildConnectionGraph([state], now);
+    expect(
+      graph.nodes.map((node) => [node.id, node.source, node.activeVersion, node.availableVersion]),
+    ).toEqual([
+      ["00C3", "relayed", 7, 7],
+      ["3A7F", "neighbor", 0, 0],
+      ["5C21", "console", 0, 0],
+      ["9B04", "relayed", 7, 9],
+    ]);
+    expect(graph.links.find((link) => link.first === "3A7F" && link.second === "9B04")).toEqual({
+      first: "3A7F",
+      second: "9B04",
+      firstHearsSecond: { rssi: -98, snr: -4, hostTime: now },
+      secondHearsFirst: { rssi: -97, snr: -3.5, hostTime: now },
+    });
+    expect(graph.links.find((link) => link.first === "00C3")).toMatchObject({
+      second: "9B04",
+      firstHearsSecond: null,
+      secondHearsFirst: { rssi: -80, snr: 2 },
+    });
+
+    // A node heard directly keeps that source, which tells its link quality.
+    const direct = applyConsoleEvent(state, relayedHello("3A7F", 5, 5, []), now + 10);
+    expect(
+      buildConnectionGraph([direct], now + 10).nodes.find((node) => node.id === "3A7F"),
+    ).toMatchObject({ source: "neighbor", activeVersion: 0 });
+
+    // A remote node leaves the graph as a neighbor would.
+    const later = now + 61_000;
+    expect(
+      buildConnectionGraph([state], later)
+        .nodes.filter((node) => node.source === "relayed")
+        .map((node) => node.id),
+    ).toEqual([]);
   });
 
   it("leaves out the neighbors the node would have dropped", () => {

@@ -37,7 +37,7 @@ const QueuedFrame *SimulatedMedium::transmit(SimulatedNode &sender, uint32_t now
     return &transmitted_;
   }
   for (SimulatedNode *receiver : nodes_) {
-    if (receiver != &sender) {
+    if (receiver != &sender && (!hears || hears(sender, *receiver))) {
       deliver(*receiver, transmitted_.data, transmitted_.length, nowMillis);
     }
   }

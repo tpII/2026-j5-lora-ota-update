@@ -29,6 +29,7 @@
     neighbor: "vecino",
     tx: "transmisión",
     hello: "HELLO recibido",
+    relayed_hello: "HELLO retransmitido",
     echo_served: "eco respondido",
     echo: "eco recibido",
     echo_lost: "eco perdido",

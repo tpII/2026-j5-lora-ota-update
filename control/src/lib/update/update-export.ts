@@ -56,13 +56,16 @@ export type UpdateSummaryColumn = (typeof UPDATE_SUMMARY_COLUMNS)[number];
 
 export type UpdateSummaryRow = { readonly [Column in UpdateSummaryColumn]: CsvValue };
 
-/** The board model of every node the events name: consoles, HELLO senders and neighbors. */
+/**
+ * The board model of every node the events name: consoles, senders of a HELLO or RELAYED_HELLO and
+ * neighbors.
+ */
 export function boardModelsOf(events: Iterable<NodeConsoleEvent>): Map<NodeIdentifier, BoardModel> {
   const models = new Map<NodeIdentifier, BoardModel>();
   for (const { node, event } of events) {
     if (event.ev === "boot" || event.ev === "status") {
       models.set(node, event.model);
-    } else if (event.ev === "hello" && event.model !== null) {
+    } else if ((event.ev === "hello" || event.ev === "relayed_hello") && event.model !== null) {
       models.set(event.src, event.model);
     } else if (event.ev === "neighbor" && event.model !== null) {
       models.set(event.id, event.model);

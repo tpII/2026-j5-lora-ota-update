@@ -1,7 +1,7 @@
 {
   "versions": {
-    "frameProtocol": 2,
-    "consoleContract": 2
+    "frameProtocol": 3,
+    "consoleContract": 3
   },
   "nodeIdentifiers": {
     "broadcast": "0xFFFF",
@@ -13,6 +13,7 @@
     "tagSize": 8,
     "maximumFrameSize": 255,
     "trackedSources": 16,
+    "trackedSourceExpiryMilliseconds": 60000,
     "headerOffsets": {
       "type": 0,
       "source": 1,
@@ -24,6 +25,7 @@
       { "name": "hello", "code": "0x01" },
       { "name": "echo_request", "code": "0x02" },
       { "name": "echo_reply", "code": "0x03" },
+      { "name": "relayed_hello", "code": "0x04" },
       { "name": "test", "code": "0x10" },
       { "name": "fragment", "code": "0x20" },
       { "name": "report", "code": "0x21" }
@@ -79,6 +81,10 @@
     "vmStatus": {
       "faultMask": "0x07",
       "failingBit": "0x08"
+    },
+    "relay": {
+      "maximumDelayTimesOnAir": 4,
+      "pendingCopies": 4
     }
   },
   "echo": {
@@ -384,6 +390,7 @@
       "neighbor",
       "tx",
       "hello",
+      "relayed_hello",
       "echo_served",
       "echo",
       "echo_lost",
@@ -412,7 +419,7 @@
     "lnaModes": ["on", "bypass"],
     "imageArrivals": ["console", "radio"],
     "burstCauses": ["load", "complete", "hello", "report"],
-    "activationCauses": ["console", "hello", "neighbor"],
+    "activationCauses": ["console", "hello", "relayed_hello", "neighbor"],
     "imageRejectionReasons": ["format", "signature", "program"],
     "dropReasons": ["crc", "short", "tag", "type", "body"],
     "errorReasons": [

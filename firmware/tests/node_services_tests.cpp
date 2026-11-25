@@ -11,13 +11,16 @@
 #include "generated_test_vectors.h"
 #include "host_test_harness.h"
 #include "messages/echo_message.h"
+#include "messages/hello_message.h"
 #include "network/frame.h"
+#include "radio/time_on_air.h"
 #include "simulated_network.h"
 
 using namespace firmware;
 
 static constexpr uint16_t OWN_NODE_ID = 0x1A2B;
 static constexpr uint16_t OTHER_NODE_ID = 0x3A7F;
+static constexpr uint16_t FAR_NODE_ID = 0x00C3;
 
 // The type of a transmitted frame as the tx event names it, or "none".
 static std::string kindOf(const QueuedFrame *frame) {
@@ -39,6 +42,32 @@ static std::vector<uint8_t> echoRequestFrom(uint16_t source, uint16_t destinatio
   const size_t length = encodeEchoRequest(EchoRequestMessage{7, MINIMUM_ECHO_SIZE}, body);
   return frameFrom(source, destination, static_cast<uint8_t>(MessageType::EchoRequest), sequence,
                    body, length);
+}
+
+// A HELLO or RELAYED_HELLO that announces the versions, with no neighbors.
+static std::vector<uint8_t> helloFrom(uint16_t source, MessageType type, uint16_t sequence,
+                                      uint32_t version, uint32_t available) {
+  HelloMessage message{};
+  message.announced.modelKnown = true;
+  message.announced.model = BoardModel::HeltecV2;
+  message.announced.version = version;
+  message.announced.available = available;
+  uint8_t body[MAXIMUM_PAYLOAD_SIZE];
+  const size_t length = encodeHello(message, body);
+  return frameFrom(source, BROADCAST_NODE_ID, static_cast<uint8_t>(type), sequence, body, length);
+}
+
+// How many event lines of the node contain every one of the fragments.
+static size_t countLines(const SimulatedNode &node, std::initializer_list<const char *> fragments) {
+  size_t count = 0;
+  for (const std::string &line : node.console.output.lines) {
+    bool matches = true;
+    for (const char *fragment : fragments) {
+      matches = matches && line.find(fragment) != std::string::npos;
+    }
+    count += matches ? 1 : 0;
+  }
+  return count;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -186,6 +215,108 @@ J5_HOST_TEST(testTransmitArbitration) {
   CHECK(kindOf(medium.transmit(node, later + 1060)) == "hello");
   CHECK(kindOf(medium.transmit(node, later + 1070)) == "fragment");
   CHECK(!services.transfer.isBurstInProgress(later + 1080));
+}
+
+// A RELAYED_HELLO brings the state of a node that this one does not hear: it orders the
+// activation, but its source does not become a neighbor and gets no burst, unlike the source of a
+// HELLO. The node relays every new HELLO once, after a random wait and with the header of the
+// original, and drops in silence the copies of its own HELLO messages that come back.
+J5_HOST_TEST(testRelayedHelloReception) {
+  SimulatedNode node(OWN_NODE_ID);
+  SimulatedMedium medium{&node};
+  NodeServices &services = node.services;
+  char detail[ERROR_DETAIL_CAPACITY];
+  services.transfer.setFragmentSize(MINIMUM_FRAGMENT_SIZE);
+  CHECK(services.transfer.loadImage(SIGNED_IMAGE_VECTOR_IMAGE, detail, sizeof(detail)) ==
+        ImageLoad::Accepted);
+  // The HELLO of the new available version and the burst of the load.
+  medium.run(100, 1000, 10);
+  CHECK(!services.transfer.isBurstInProgress(1000) && services.queue.isEmpty());
+
+  const std::string version = std::to_string(SIGNED_IMAGE_VECTOR_VERSION);
+  const std::vector<uint8_t> relayed =
+      helloFrom(FAR_NODE_ID, MessageType::RelayedHello, 5, SIGNED_IMAGE_VECTOR_VERSION, 0);
+  node.console.clear();
+  medium.deliver(node, relayed.data(), relayed.size(), 2000);
+  medium.deliver(node, relayed.data(), relayed.size(), 2001);
+  CHECK(node.eventsNamed({"activation", "burst_start", "duplicate"}) ==
+        R"({"t":2000,"ev":"activation","version":)" + version +
+            R"(,"previous":0,"cause":"relayed_hello","src":"00C3"})"
+            "\n"
+            R"({"t":2001,"ev":"duplicate","src":"00C3","epoch":1,"seq":5,"type":"relayed_hello"})");
+  CHECK(services.neighbors.neighbors(2001).size() == 0);
+
+  // The HELLO of the activation leaves first, and the copy within the wait.
+  const QueuedFrame *own = medium.transmit(node, 2010);
+  CHECK(kindOf(own) == "hello");
+  const uint16_t ownSequence = own->description.sequence;
+  const uint32_t maximumDelayMillis =
+      RELAY_DELAY_TIMES_ON_AIR *
+      computeTimeOnAirMicros(FRAME_OVERHEAD + MAXIMUM_HELLO_SIZE, node.settings) / 1000;
+  const QueuedFrame *copy = nullptr;
+  for (uint32_t now = 2020; copy == nullptr && now <= 2000 + maximumDelayMillis + 10; now += 10) {
+    copy = medium.transmit(node, now);
+  }
+  CHECK(kindOf(copy) == "relayed_hello");
+  CHECK(copy->description.source == FAR_NODE_ID && copy->description.sequence == 5);
+  // The copy of a RELAYED_HELLO is the same frame, byte for byte.
+  CHECK(copy->length == relayed.size() &&
+        std::memcmp(copy->data, relayed.data(), relayed.size()) == 0);
+  CHECK(kindOf(medium.transmit(node, 2000 + 2 * maximumDelayMillis + 20)) == "none");
+
+  // Its own HELLO relayed back is dropped without an event; a RELAYED_HELLO with its identifier
+  // that it never sent is a conflict.
+  node.console.clear();
+  const std::vector<uint8_t> ownCopy =
+      helloFrom(OWN_NODE_ID, MessageType::RelayedHello, ownSequence, 0, 0);
+  medium.deliver(node, ownCopy.data(), ownCopy.size(), 3000);
+  CHECK(node.console.output.lines.empty());
+  const std::vector<uint8_t> forged =
+      helloFrom(OWN_NODE_ID, MessageType::RelayedHello, ownSequence + 100, 0, 0);
+  medium.deliver(node, forged.data(), forged.size(), 3000);
+  CHECK(node.eventsNamed({"id_conflict"}) != "");
+
+  // A HELLO from a neighbor that lacks the image starts a burst for it, which goes out before the
+  // copy of that HELLO.
+  const std::vector<uint8_t> direct = helloFrom(OTHER_NODE_ID, MessageType::Hello, 1, 0, 0);
+  medium.deliver(node, direct.data(), direct.size(), 4000);
+  CHECK(kindOf(medium.transmit(node, 4000)) == "fragment");
+  CHECK(countLines(node, {R"("ev":"burst_start")", R"("cause":"hello","trigger":"3A7F")"}) == 1);
+}
+
+// A line of three nodes, A - B - C: the HELLO of each end reaches the other as a RELAYED_HELLO
+// that B relays, so every node learns the state of the network, while each neighbor table keeps
+// only the nodes heard directly. C relays the copy of A once more, which B drops as a repetition,
+// and the copies that come back to their source raise no conflict.
+J5_HOST_TEST(testHelloRelayAcrossLine) {
+  SimulatedNode first(0x00A1);
+  SimulatedNode middle(0x00B2);
+  SimulatedNode last(0x00C3);
+  SimulatedMedium medium{&first, &middle, &last};
+  medium.hears = [&](const SimulatedNode &sender, const SimulatedNode &receiver) {
+    return &sender == &middle || &receiver == &middle;
+  };
+  medium.run(0, 2 * HELLO_PERIOD_MS + FIRST_HELLO_MAXIMUM_DELAY_MS, 10);
+
+  CHECK(countLines(last, {R"("ev":"relayed_hello","src":"00A1")"}) >= 2);
+  CHECK(countLines(first, {R"("ev":"relayed_hello","src":"00C3")"}) >= 2);
+  CHECK(countLines(first, {R"("ev":"hello","src":"00C3")"}) == 0);
+  const uint32_t now = 2 * HELLO_PERIOD_MS + FIRST_HELLO_MAXIMUM_DELAY_MS;
+  CHECK(first.services.neighbors.neighbors(now).size() == 1);
+  CHECK(last.services.neighbors.neighbors(now).size() == 1);
+  CHECK(middle.services.neighbors.neighbors(now).size() == 2);
+
+  // B relays every HELLO of A once, and C relays every copy once.
+  const size_t helloCount = countLines(first, {R"("ev":"tx","type":"hello")"});
+  CHECK(helloCount >= 2);
+  CHECK(countLines(middle, {R"("ev":"tx","type":"relayed_hello")", R"("src":"00A1")"}) ==
+        helloCount);
+  CHECK(countLines(last, {R"("ev":"tx","type":"relayed_hello")", R"("src":"00A1")"}) == helloCount);
+  CHECK(countLines(middle, {R"("ev":"duplicate","src":"00A1")"}) == helloCount);
+  CHECK(countLines(first, {R"("ev":"id_conflict")"}) +
+            countLines(middle, {R"("ev":"id_conflict")"}) +
+            countLines(last, {R"("ev":"id_conflict")"}) ==
+        0);
 }
 
 // A sender with interval 0 finds its next frame due in every pass, so nothing asks whether a HELLO

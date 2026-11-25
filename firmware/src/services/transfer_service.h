@@ -26,8 +26,9 @@ public:
   virtual uint32_t activeVersion() const = 0;
   // The available version changed: the node announces it with a HELLO at once.
   virtual void onAvailableVersionChanged() = 0;
-  // A neighbor runs the available version, so the node activates it if it is newer than the
-  // active one (docs/adrs/0011-implicit-activation-without-rollback.md).
+  // A neighbor, or a farther node through a RELAYED_HELLO, runs the available version, so the node
+  // activates it if it is newer than the active one
+  // (docs/adrs/0011-implicit-activation-without-rollback.md).
   virtual void onActivationWanted(ActivationCause cause, uint16_t source, uint32_t nowMillis) = 0;
 
 protected:
@@ -68,6 +69,10 @@ public:
   void handleReport(const FrameHeader &header, const ReportMessage &report);
   void onNeighborHello(uint16_t source, const AnnouncedState &announced,
                        uint32_t nowMillis) override;
+  // A RELAYED_HELLO orders the activation as a HELLO does, but never starts a burst: its source
+  // does not hear this node (docs/adrs/0014-hello-relay-in-the-mesh.md).
+  void onRelayedHello(uint16_t source, const AnnouncedState &announced,
+                      uint32_t nowMillis) override;
 
   // The node sends or receives a burst: the periodic HELLO waits.
   bool isBurstInProgress(uint32_t nowMillis) const;

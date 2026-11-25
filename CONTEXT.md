@@ -75,7 +75,7 @@ The nodes of the network and the links between neighbors, with how each end hear
 _Avoid_: topology, network map, routing table
 
 **Relay** (es: *retransmisión*):
-The broadcast, by a node, of a packet that another node originated, so that it reaches nodes beyond the range of its source. It belongs to the mesh.
+The broadcast, by a node, of a packet that another node originated, so that it reaches nodes beyond the range of its source. It belongs to the mesh, and only HELLO messages are relayed: each node broadcasts every new HELLO it hears once, as a RELAYED_HELLO.
 _Avoid_: forward, rebroadcast; using it for sending again one's own packets
 
 **Operator** (es: *operador*):
