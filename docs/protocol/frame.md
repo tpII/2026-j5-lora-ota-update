@@ -59,7 +59,7 @@ Para decidir si un paquete es nuevo, cada nodo guarda por origen la época y la 
 
 ## Retransmisión
 
-Solo se retransmite el HELLO, que es un paquete de estado ([ADR 0014](../adrs/0014-hello-relay-in-the-mesh.md)). Las imágenes avanzan salto a salto con sus propias reglas (ver [transferencia de imágenes](#transferencia-de-imágenes)).
+Solo se retransmite el HELLO, que es un paquete de estado ([ADR 0015](../adrs/0015-hello-relay-in-the-mesh.md)). Las imágenes avanzan salto a salto con sus propias reglas (ver [transferencia de imágenes](#transferencia-de-imágenes)).
 
 - Cada HELLO o `RELAYED_HELLO` que pasa los controles de la recepción se retransmite una vez como `RELAYED_HELLO`. La copia conserva el origen, la época, la secuencia y el cuerpo del HELLO original, y el nodo recalcula la etiqueta con el tipo nuevo. La copia de un `RELAYED_HELLO` es la misma trama, byte por byte.
 - Antes de salir, la copia espera un tiempo al azar entre 0 y 4 veces el tiempo de aire de un `RELAYED_HELLO` con 16 vecinos, con los parámetros de radio del nodo (`hello.relay.maximumDelayTimesOnAir`). Con la modulación por defecto, 500 kHz y SF7, ese tiempo de aire es de unos 41 ms y la espera llega a unos 160 ms.
@@ -100,8 +100,8 @@ El cuerpo ocupa 15 bytes más 4 por vecino. El byte `vm` resume las fallas de la
 
 | Bits | Descripción |
 |---|---|
-| 0 a 2 | Motivo de la última falla: `0` ninguna, `1` `division_by_zero`, `2` `instruction_limit`, `3` `end_of_program`, `4` `invalid_opcode`, `5` `invalid_register` y `6` `truncated_instruction` ([la VM](virtual-machine.md)) |
-| 3 | `1` si el último tick terminó en falla |
+| 0 a 2 | Motivo de la última falla: `0` ninguna, `1` `division_by_zero`, `2` `end_of_program`, `3` `stack_overflow`, `4` `stack_underflow`, `5` `invalid_pin` y `6` `pin_mode` ([la VM](virtual-machine.md)) |
+| 3 | `1` si el programa falló desde el HELLO anterior; el nodo lo pone en `0` después de armar cada HELLO |
 | 4 a 7 | Reservados, en `0` |
 
 Cada nodo emite un HELLO cada 10 s, con una variación aleatoria de ±20 %, y otro apenas cambia su versión activa o su versión disponible. Durante una corrida lo suspenden tanto el emisor como los receptores. Mientras dura una ráfaga, el nodo que la manda y el que la recibe postergan el HELLO periódico hasta que termina; el HELLO por un cambio de versión no se posterga. Un vecino sale de la tabla si pasan 60 s sin recibir ningún paquete suyo, de cualquier tipo salvo `RELAYED_HELLO`.
@@ -195,7 +195,7 @@ Un nodo activa su versión disponible v, si es mayor que la activa, en estos cas
 - cuando completa la imagen de v y algún vecino de su tabla ya anuncia v como versión activa;
 - cuando el operador lo ordena por la consola con `activate`.
 
-Activar carga el programa en la VM, corta el tick en curso, vuelve a contar los ticks desde 1, ejecuta el primer tick enseguida y pone en 0 el byte `vm` del HELLO; los registros no cambian. La causa no importa: es igual con la consola, con un HELLO, con un `RELAYED_HELLO` o con la tabla de vecinos. El nodo nunca vuelve por su cuenta a una versión anterior.
+Activar carga el programa en la VM, detiene el que corría, vuelve a contar los arranques y las salidas desde 1, arranca el programa nuevo enseguida y pone en 0 el byte `vm` del HELLO; los registros no cambian. La causa no importa: es igual con la consola, con un HELLO, con un `RELAYED_HELLO` o con la tabla de vecinos. El nodo nunca vuelve por su cuenta a una versión anterior.
 
 ### Suspensión
 

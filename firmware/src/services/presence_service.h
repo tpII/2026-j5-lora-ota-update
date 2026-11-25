@@ -30,7 +30,7 @@ protected:
 };
 
 // A HELLO that waits to be relayed: the header fields and the body of the original, which the
-// RELAYED_HELLO keeps (docs/adrs/0014-hello-relay-in-the-mesh.md).
+// RELAYED_HELLO keeps (docs/adrs/0015-hello-relay-in-the-mesh.md).
 struct RelayCopy {
   uint16_t source;
   uint8_t epoch;

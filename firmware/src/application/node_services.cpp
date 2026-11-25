@@ -5,7 +5,7 @@
 
 namespace firmware {
 
-bool NodeServices::begin(EventSink &events, uint16_t nodeId, BoardModel model,
+bool NodeServices::begin(EventSink &events, uint16_t nodeId, BoardModel model, PinPort &pins,
                          SequenceSource &sequences, uint32_t nowMillis) {
   events_ = &events;
   nodeId_ = nodeId;
@@ -15,7 +15,7 @@ bool NodeServices::begin(EventSink &events, uint16_t nodeId, BoardModel model,
   presence.begin(events, neighbors, transfer, nowMillis);
   echo.begin(events);
   runs.begin(events, presence);
-  activation.begin(events, transfer, presence);
+  activation.begin(events, transfer, presence, pins, model);
   const bool operatorKeyValid = transfer.begin(events, neighbors, activation, nodeId);
   queue.setRecorder(transmissions);
   queue.setListener(FrameOwner::Echo, echo);
@@ -37,7 +37,7 @@ AnnouncedState NodeServices::announcedState() const {
   announced.modelKnown = true;
   announced.model = model_;
   announced.lastFault = activation.lastFault();
-  announced.vmFailing = activation.lastTickFaulted();
+  announced.vmFailing = activation.hasFaultedSinceReport();
   announced.version = activation.activeVersion();
   announced.available = transfer.availableVersion();
   announced.transmitted = queue.sentCount();
@@ -112,6 +112,8 @@ void NodeServices::enqueueHello(uint32_t nowMillis) {
   FrameDescription description{};
   uint8_t payload[MAXIMUM_PAYLOAD_SIZE];
   const size_t length = presence.buildHello(announcedState(), nowMillis, description, payload);
+  // The failing bit covers the interval up to this HELLO; the next one starts clean.
+  activation.clearFaultReport();
   enqueueMessage(FrameOwner::Presence, description, payload, length, false);
 }
 

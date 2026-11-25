@@ -42,11 +42,11 @@ public:
   TransferService transfer;
   ActivationController activation;
 
-  // Starts every service and connects them. nodeId and model are those of the node, and sequences
-  // numbers its frames. The first HELLO waits from nowMillis. Returns false when the operator
-  // public key is not valid.
-  bool begin(EventSink &events, uint16_t nodeId, BoardModel model, SequenceSource &sequences,
-             uint32_t nowMillis);
+  // Starts every service and connects them. nodeId and model are those of the node, pins drives
+  // its GPIO for the VM and sequences numbers its frames. The first HELLO waits from nowMillis.
+  // Returns false when the operator public key is not valid.
+  bool begin(EventSink &events, uint16_t nodeId, BoardModel model, PinPort &pins,
+             SequenceSource &sequences, uint32_t nowMillis);
   uint16_t nodeId() const { return nodeId_; }
   BoardModel model() const { return model_; }
 
@@ -74,7 +74,7 @@ public:
   }
 
   // The timers of the services: the deadline of an echo, the ends of the runs, the expiry of a
-  // hold and the ticks of the VM.
+  // hold and a block of the VM program.
   void poll(uint32_t nowMillis);
 
   // The echo command: queues a request to the node. Returns false when the queue is full.

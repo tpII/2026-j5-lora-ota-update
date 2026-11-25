@@ -326,7 +326,7 @@ describe("SimulatedNode commands", () => {
 
 describe("SimulatedNode in a mesh", () => {
   // A line of three nodes, 00A1 - 00B2 - 00C3: the panel connected to 00A1 learns the state of
-  // 00C3 from the copies that 00B2 relays (docs/adrs/0014-hello-relay-in-the-mesh.md).
+  // 00C3 from the copies that 00B2 relays (docs/adrs/0015-hello-relay-in-the-mesh.md).
   function setUpLine() {
     const clock = new ManualTimeSource(START_HOST_TIME);
     const network = new SimulatedNetwork(clock);

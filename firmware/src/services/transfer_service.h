@@ -70,7 +70,7 @@ public:
   void onNeighborHello(uint16_t source, const AnnouncedState &announced,
                        uint32_t nowMillis) override;
   // A RELAYED_HELLO orders the activation as a HELLO does, but never starts a burst: its source
-  // does not hear this node (docs/adrs/0014-hello-relay-in-the-mesh.md).
+  // does not hear this node (docs/adrs/0015-hello-relay-in-the-mesh.md).
   void onRelayedHello(uint16_t source, const AnnouncedState &announced,
                       uint32_t nowMillis) override;
 

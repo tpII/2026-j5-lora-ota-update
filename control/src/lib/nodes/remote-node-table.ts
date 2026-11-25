@@ -1,6 +1,6 @@
 /**
  * The farther nodes of a node: those whose HELLO it receives only through another node, as a
- * RELAYED_HELLO (`relayed_hello`; docs/adrs/0014-hello-relay-in-the-mesh.md). Unlike a neighbor, a
+ * RELAYED_HELLO (`relayed_hello`; docs/adrs/0015-hello-relay-in-the-mesh.md). Unlike a neighbor, a
  * remote node has no link quality with the node that heard the copy, and the firmware keeps no
  * table of them: only the panel does.
  */
