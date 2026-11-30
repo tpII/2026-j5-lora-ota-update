@@ -52,7 +52,7 @@ describe("buildTransferActivity", () => {
   });
 
   it("lists the last report a receiver sent while the reception is in progress", () => {
-    const receiving = new Map([["3A7F", replay(UPDATE_RECEIVER_LOG, RECEIVER_BOOT_HOST_TIME, 10)]]);
+    const receiving = new Map([["3A7F", replay(UPDATE_RECEIVER_LOG, RECEIVER_BOOT_HOST_TIME, 16)]]);
     expect(buildTransferActivity(receiving, 100).map((row) => row.detail)).toEqual([
       "a 5C21, versión 1762300800, ronda 1: falta 1 de 4 fragmentos",
     ]);
@@ -65,7 +65,7 @@ describe("describeImageReception", () => {
   });
 
   it("counts the fragments held of the image in progress", () => {
-    const receiving = replay(UPDATE_RECEIVER_LOG, RECEIVER_BOOT_HOST_TIME, 10);
+    const receiving = replay(UPDATE_RECEIVER_LOG, RECEIVER_BOOT_HOST_TIME, 16);
     expect(describeImageReception(receiving)).toBe(
       "1762300800: 3 de 4 fragmentos de 32 bytes (75 %)",
     );

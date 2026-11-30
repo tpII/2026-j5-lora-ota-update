@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { isKnownErrorReason, type ConsoleEvent } from "./console-event.ts";
 import { parseConsoleLine, type ParsedConsoleLine } from "./console-line-parser.ts";
+import { MAXIMUM_ROUTE_LENGTH } from "$lib/protocol/protocol-contract.ts";
 import { NODE_SESSION_LOG, splitFixtureLines } from "$lib/testing/console-fixtures.ts";
 import { ManualTimeSource } from "$lib/testing/manual-time-source.ts";
 import { createSimulatedPair } from "$lib/testing/simulated-node.ts";
@@ -54,7 +55,7 @@ describe("parseConsoleLine with the lines of the firmware", () => {
       model: "V2",
       epoch: 3,
       firmware: "0.2.0",
-      protocol: 3,
+      protocol: 4,
       key: "default",
       operator_key: "default",
     });
@@ -65,25 +66,69 @@ describe("parseConsoleLine with the lines of the firmware", () => {
     expect(radio).toMatchObject({ lna: null, power: 4, chip: 4 });
   });
 
-  it("reads the neighbors reported in a HELLO", () => {
-    const hello = eventOf(
-      firmwareLine((object) => object.ev === "hello" && object.src === "3A7F" && object.seq === 17),
-    );
-    expect(hello.ev === "hello" ? hello.neighbors : null).toEqual([
-      { id: "1A2B", rssi: -70, snr: 6.25 },
-      { id: "00F4", rssi: -101, snr: -3.5 },
-    ]);
+  it("reads a HELLO, which carries only the versions of its sender", () => {
+    const hello = eventOf(firmwareLine((object) => object.ev === "hello"));
+    expect(hello).toMatchObject({
+      ev: "hello",
+      src: expect.any(String),
+      version: expect.any(Number),
+      available: expect.any(Number),
+      rssi: expect.any(Number),
+      snr: expect.any(Number),
+      ferr: expect.any(Number),
+    });
+    for (const field of ["model", "vm_fault", "vm_failing", "tx", "neighbors"]) {
+      expect(hello).not.toHaveProperty(field);
+    }
   });
 
-  it("reads a relayed HELLO without link quality, and the origin of its transmission", () => {
-    const relayed = eventOf(
-      firmwareLine((object) => object.ev === "relayed_hello" && object.seq === 18),
+  it("reads the neighbors reported in a status reply", () => {
+    const reply = eventOf(
+      firmwareLine(
+        (object) =>
+          object.ev === "status_reply" &&
+          Array.isArray(object.neighbors) &&
+          object.neighbors.length > 1,
+      ),
     );
-    expect(relayed).toMatchObject({ ev: "relayed_hello", src: "3A7F", version: 3, available: 4 });
-    expect(relayed).not.toHaveProperty("rssi");
-    expect(
-      eventOf(firmwareLine((object) => object.ev === "tx" && object.type === "relayed_hello")),
-    ).toMatchObject({ src: expect.any(String) });
+    const neighbors = reply.ev === "status_reply" ? reply.neighbors : [];
+    expect(neighbors.length).toBeGreaterThan(1);
+    for (const neighbor of neighbors) {
+      expect(neighbor).toEqual({
+        id: expect.any(String),
+        rssi: expect.any(Number),
+        snr: expect.any(Number),
+      });
+    }
+  });
+
+  it("reads a status reply with its route and without link quality, and a lost request", () => {
+    const reply = eventOf(firmwareLine((object) => object.ev === "status_reply"));
+    expect(reply).toMatchObject({
+      ev: "status_reply",
+      src: expect.any(String),
+      n: expect.any(Number),
+      route: expect.any(Array),
+      neighbors: expect.any(Array),
+    });
+    expect(reply).not.toHaveProperty("rssi");
+    expect(eventOf(firmwareLine((object) => object.ev === "status_lost"))).toMatchObject({
+      dst: expect.any(String),
+      hops: expect.any(Number),
+      timeout: expect.any(Number),
+    });
+  });
+
+  it("refuses a status reply with a route longer than the contract allows", () => {
+    const reply = JSON.parse(firmwareLine((object) => object.ev === "status_reply")) as Record<
+      string,
+      unknown
+    >;
+    const route = Array.from({ length: MAXIMUM_ROUTE_LENGTH + 1 }, (_, index) => `00A${index}`);
+    expect(parseConsoleLine(JSON.stringify({ ...reply, route })).kind).toBe("unrecognized");
+    expect(parseConsoleLine(JSON.stringify({ ...reply, route: route.slice(1) })).kind).toBe(
+      "event",
+    );
   });
 
   it("reads the transfer fields", () => {
@@ -164,16 +209,24 @@ describe("parseConsoleLine with contract version 2", () => {
     ).toContain("report");
   });
 
-  it("accepts the fault reasons and null in the VM fields of a HELLO", () => {
-    const hello = eventOf(
-      '{"t":1,"ev":"hello","src":"5C21","epoch":7,"seq":3,"model":"V2","version":4,"available":5,"vm_fault":"division_by_zero","vm_failing":true,"tx":3,"rssi":-47.5,"snr":9.75,"ferr":-1220,"neighbors":[]}',
+  it("accepts the fault reasons and null in the VM fields of a status reply", () => {
+    const reply = eventOf(
+      '{"t":1,"ev":"status_reply","src":"5C21","n":7,"route":[],"rtt":null,"model":"V2","version":4,"available":5,"vm_fault":"division_by_zero","vm_failing":true,"tx":3,"neighbors":[]}',
     );
-    expect(hello).toMatchObject({ vm_fault: "division_by_zero", vm_failing: true });
+    expect(reply).toMatchObject({ vm_fault: "division_by_zero", vm_failing: true });
     expect(
       problemOf(
-        '{"t":1,"ev":"hello","src":"5C21","epoch":7,"seq":3,"model":"V2","version":4,"available":5,"vm_fault":"meltdown","vm_failing":true,"tx":3,"rssi":-47.5,"snr":9.75,"ferr":-1220,"neighbors":[]}',
+        '{"t":1,"ev":"status_reply","src":"5C21","n":7,"route":[],"rtt":null,"model":"V2","version":4,"available":5,"vm_fault":"meltdown","vm_failing":true,"tx":3,"neighbors":[]}',
       ),
     ).toContain("vm_fault");
+  });
+
+  it("accepts a neighbor that has announced no versions yet", () => {
+    expect(
+      eventOf(
+        '{"t":1,"ev":"neighbor","id":"5C21","version":null,"available":null,"rssi":-47.5,"snr":9.75,"age":120}',
+      ),
+    ).toMatchObject({ version: null, available: null });
   });
 
   it("refuses program code that is not lowercase hexadecimal", () => {
@@ -247,7 +300,7 @@ describe("parseConsoleLine", () => {
   it("names the element of a list that is invalid", () => {
     expect(
       problemOf(
-        '{"t":1,"ev":"hello","src":"5C21","epoch":7,"seq":3,"model":"V2","version":0,"available":0,"vm_fault":null,"vm_failing":false,"tx":3,"rssi":-47.5,"snr":9.75,"ferr":-1220,"neighbors":[{"id":"3A7F","rssi":-46,"snr":9.5},{"id":"9B04","rssi":"-101","snr":-7.25}]}',
+        '{"t":1,"ev":"status_reply","src":"5C21","n":7,"route":[],"rtt":null,"model":"V2","version":0,"available":0,"vm_fault":null,"vm_failing":false,"tx":3,"neighbors":[{"id":"3A7F","rssi":-46,"snr":9.5},{"id":"9B04","rssi":"-101","snr":-7.25}]}',
       ),
     ).toBe("el campo neighbors[1].rssi debería ser un número");
   });

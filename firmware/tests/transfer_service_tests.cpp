@@ -54,12 +54,7 @@ struct TransferNode {
 };
 
 static AnnouncedState announcedVersions(uint32_t version, uint32_t available) {
-  AnnouncedState state{};
-  state.modelKnown = true;
-  state.model = BoardModel::HeltecV2;
-  state.version = version;
-  state.available = available;
-  return state;
+  return AnnouncedState{version, available};
 }
 
 static AnnouncedState announcedVersion(uint32_t version) {

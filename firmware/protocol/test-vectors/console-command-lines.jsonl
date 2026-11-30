@@ -11,6 +11,9 @@
 {"builder":"buildEchoCommand","model":null,"line":"echo 3A7F"}
 {"builder":"buildEchoCommand","model":null,"line":"echo 00F4 4"}
 {"builder":"buildEchoCommand","model":null,"line":"echo FFFE 239"}
+{"builder":"STATUS_REQUEST_COMMAND","model":null,"line":"status_request"}
+{"builder":"buildStatusRequestCommand","model":null,"line":"status_request 3A7F"}
+{"builder":"buildStatusRequestCommand","model":null,"line":"status_request FFFE 00A1 00A2 00A3 00A4 00A5 00A6 00A7 00A8"}
 {"builder":"buildRunCommand","model":null,"line":"run 1 8 0"}
 {"builder":"buildRunCommand","model":null,"line":"run 65535 239 60000"}
 {"builder":"RUN_STOP_COMMAND","model":null,"line":"run stop"}

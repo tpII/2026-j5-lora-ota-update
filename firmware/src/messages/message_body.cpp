@@ -6,12 +6,15 @@ static bool decodeKnownBody(MessageType type, const uint8_t *payload, size_t len
                             MessageBody &body) {
   switch (type) {
   case MessageType::Hello:
-  case MessageType::RelayedHello:
     return decodeHello(payload, length, body.hello);
   case MessageType::EchoRequest:
     return decodeEchoRequest(payload, length, body.echoRequest);
   case MessageType::EchoReply:
     return decodeEchoReply(payload, length, body.echoReply);
+  case MessageType::StatusRequest:
+    return decodeStatusRequest(payload, length, body.statusRequest);
+  case MessageType::StatusReply:
+    return decodeStatusReply(payload, length, body.statusReply);
   case MessageType::Test:
     return decodeTest(payload, length, body.test);
   case MessageType::Fragment:

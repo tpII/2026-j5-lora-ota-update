@@ -23,6 +23,6 @@ La red distribuye una sola imagen a nodos de los dos modelos de placa, así que 
 ## Consecuencias
 
 - La lista de pines se cambia en el contrato, y el generador la lleva al firmware, al panel y a las pruebas. Para sumar un pin hay que agregar un GPIO a la lista de cada placa.
-- Las fallas nuevas usan los códigos 5 y 6 del byte `vm` del HELLO; queda libre el código 7.
+- Las fallas nuevas usan los códigos 5 y 6 del byte `vm`, que desde la [ADR 0016](0016-status-request-with-route.md) viaja en la respuesta de estado y no en el HELLO; queda libre el código 7.
 - El intérprete de referencia del panel no necesita elegir placa: muestra cada pin de la VM con su GPIO en las dos. Un programa que usa `PINR` depende del circuito, así que, para comparar sus salidas con las del nodo (M5), el simulador tiene que tener en las entradas los mismos niveles que el circuito del nodo.
 - Con un LED o un circuito conectado al pin 0, el LED de la placa comparte la línea.

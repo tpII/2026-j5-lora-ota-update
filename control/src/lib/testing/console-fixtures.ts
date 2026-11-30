@@ -30,16 +30,19 @@ export const SENDER_RUN_LOG: string = senderRunLog;
 export const RECEIVER_RUN_LOG: string = receiverRunLog;
 
 /**
- * Node 5C21, the origin of an update: the operator sets fragments of 32 bytes, loads the image of
- * the test vector (4 fragments), repairs the fragment 1 that 3A7F reports missing and, 20 s
- * later, activates the version. Same clocks as the runs.
+ * Node 5C21, the origin of an update: the operator consults its status, sets fragments of 32
+ * bytes, loads the image of the test vector (4 fragments), repairs the fragment 1 that 3A7F
+ * reports missing and, 20 s later, activates the version and consults the status again. Same
+ * clocks as the runs.
  */
 export const UPDATE_ORIGIN_LOG: string = updateOriginLog;
 
 /**
- * Node 3A7F during the same update: it loses fragment 1, reports it, completes the image, sends
- * its own burst once and activates the version with the HELLO of 5C21. Afterwards it answers
- * `program` and `status` and rejects a forged image of node 9B04.
+ * Node 3A7F during the same update: it answers `status` before the load, loses fragment 1,
+ * reports it, completes the image, sends its own burst once and activates the version with the
+ * HELLO of 5C21. Afterwards it answers `program` and `status` and rejects a forged image of node
+ * 9B04. The `status` events before and after the update give the `tx` counters of M2, which a
+ * HELLO does not carry.
  */
 export const UPDATE_RECEIVER_LOG: string = updateReceiverLog;
 

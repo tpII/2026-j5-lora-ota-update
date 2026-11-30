@@ -21,6 +21,13 @@
    */
   const expanded = $derived(key === null || (expandedChoice ?? session.keyOrigin === "generated"));
   const mismatch = $derived(update.operatorKeyMismatch);
+  const originText = $derived(
+    session.keyOrigin === "generated"
+      ? "par generado en el panel"
+      : session.keyOrigin === "default"
+        ? "par incluido en el panel"
+        : `archivo ${session.keyFileName ?? ""}`,
+  );
 
   async function importFile(file: File): Promise<void> {
     busy = true;
@@ -34,6 +41,25 @@
       if (fileInput !== null) {
         fileInput.value = "";
       }
+    }
+  }
+
+  async function loadDefault(): Promise<void> {
+    // The private key of a generated pair exists only in this tab.
+    if (
+      session.keyOrigin === "generated" &&
+      !window.confirm("El par generado se reemplaza por el par por defecto. ¿Continuar?")
+    ) {
+      return;
+    }
+    busy = true;
+    problem = null;
+    try {
+      await session.loadDefaultKey();
+    } catch (error) {
+      problem = `El navegador no pudo cargar el par por defecto: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      busy = false;
     }
   }
 
@@ -71,9 +97,7 @@
           <span class="panel-badge bg-ok/10 text-ok">propio</span>
         {/if}
         <code class="font-mono text-xs text-muted" title={key.publicKey}>{key.publicKey.slice(0, 16)}…</code>
-        <span class="text-xs text-muted">
-          {session.keyOrigin === "generated" ? "par generado en el panel" : `archivo ${session.keyFileName ?? ""}`}
-        </span>
+        <span class="text-xs text-muted">{originText}</span>
       </span>
     {/if}
     {#if key !== null}
@@ -105,7 +129,8 @@
     <div id="operator-key-detail" class="flex flex-col gap-3">
       <p class="panel-hint">
         La clave privada Ed25519 queda solo en esta pestaña: al recargar el panel hay que volver a cargarla. El par
-        por defecto (firmware/protocol/default_operator_key.pem) solo sirve para el banco.
+        por defecto (firmware/protocol/default_operator_key.pem) viene incluido en el panel y solo sirve para el
+        banco, porque su clave privada es pública.
       </p>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -124,6 +149,11 @@
         <button type="button" class="panel-button" disabled={busy} onclick={() => fileInput?.click()}>
           Cargar una clave privada (PEM)
         </button>
+        {#if key === null || !key.isDefault}
+          <button type="button" class="panel-button" disabled={busy} onclick={loadDefault}>
+            Usar el par por defecto
+          </button>
+        {/if}
         <button type="button" class="panel-button" disabled={busy} onclick={generate}>Generar un par nuevo</button>
         {#if key !== null}
           <button type="button" class="panel-button panel-button-danger" disabled={busy} onclick={() => session.forgetKey()}>
@@ -137,9 +167,7 @@
       {:else}
         <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
           <dt class="text-muted">Origen</dt>
-          <dd>
-            {session.keyOrigin === "generated" ? "par generado en el panel" : `archivo ${session.keyFileName ?? ""}`}
-          </dd>
+          <dd>{originText}</dd>
           <dt class="text-muted">Clave pública</dt>
           <dd class="flex flex-wrap items-center gap-2">
             <code class="font-mono text-xs break-all">{key.publicKey}</code>

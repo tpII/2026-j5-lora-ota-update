@@ -1,40 +1,32 @@
 /**
  * The neighbors of a node, from the HELLO messages it hears (`hello`) and the entries of its
- * neighbor table that `status` lists (`neighbor`).
+ * neighbor table that `status` lists (`neighbor`). A HELLO carries only the versions of its sender:
+ * the model, the state of the VM and the neighbors of a neighbor come with its status reply
+ * (remote-node-table.ts).
  */
 import type {
-  BoardModel,
   ConsoleEvent,
   HelloEvent,
-  HelloNeighborReport,
   NeighborEvent,
   NodeIdentifier,
 } from "$lib/console/console-event.ts";
 import { isNeighborExpired as isNeighborExpiredAfter } from "$lib/protocol/protocol-contract.ts";
-import type { VmFault } from "$lib/vm/virtual-machine.ts";
 
 export interface NeighborRecord {
   readonly id: NodeIdentifier;
-  /** Null until the neighbor announces a model of the contract in a HELLO. */
-  readonly model: BoardModel | null;
-  /** Active version of the neighbor: the program its VM runs. */
-  readonly version: number;
-  /** Available version of the neighbor: the highest whose verified image it holds. */
-  readonly availableVersion: number;
-  /** Last VM fault of the neighbor since its activation; null when there was none. */
-  readonly vmFault: VmFault | null;
-  /** True when the program of the neighbor faulted between its last two HELLO messages. */
-  readonly vmFailing: boolean;
-  /** Packets the neighbor reported as transmitted in its last HELLO. */
-  readonly transmitted: number;
+  /**
+   * Active version of the neighbor, the program its VM runs; null while the node heard it only by
+   * frames other than a HELLO.
+   */
+  readonly version: number | null;
+  /** Available version of the neighbor, the highest whose verified image it holds; null as `version`. */
+  readonly availableVersion: number | null;
   readonly rssi: number;
   readonly snr: number;
   /** Frequency error of the last HELLO, in Hz; null when only a `neighbor` event was seen. */
   readonly frequencyError: number | null;
   /** Host time of the last packet received from the neighbor. */
   readonly lastHeardHostTime: number;
-  /** How the neighbor hears its own neighbors, from its last HELLO. */
-  readonly reportedNeighbors: readonly HelloNeighborReport[] | null;
   readonly helloCount: number;
 }
 
@@ -62,12 +54,8 @@ function neighborRecordOf(
   previous: NeighborRecord | undefined,
 ): NeighborRecord {
   const announced = {
-    model: event.model,
     version: event.version,
     availableVersion: event.available,
-    vmFault: event.vm_fault,
-    vmFailing: event.vm_failing,
-    transmitted: event.tx,
     rssi: event.rssi,
     snr: event.snr,
     lastHeardHostTime: neighborLastHeardHostTime(event, hostTime),
@@ -77,14 +65,12 @@ function neighborRecordOf(
         id: event.src,
         ...announced,
         frequencyError: event.ferr,
-        reportedNeighbors: event.neighbors,
         helloCount: (previous?.helloCount ?? 0) + 1,
       }
     : {
         id: event.id,
         ...announced,
         frequencyError: previous?.frequencyError ?? null,
-        reportedNeighbors: previous?.reportedNeighbors ?? null,
         helloCount: previous?.helloCount ?? 0,
       };
 }

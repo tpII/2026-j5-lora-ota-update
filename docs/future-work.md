@@ -2,13 +2,14 @@
 
 Ideas y tareas que se postergaron a propósito, cada una con la decisión que la originó.
 
-## Poda de la retransmisión del HELLO
+## Pedido de estado en redes grandes
 
-Hoy cada nodo retransmite cada HELLO una vez ([ADR 0015](adrs/0015-hello-relay-in-the-mesh.md)): con N nodos son N² transmisiones por período, que con 3 o 4 nodos no pesan. En una malla más grande conviene que un nodo cancele la retransmisión cuando ya no le aporta nada a ninguno de sus vecinos. Un contador de copias escuchadas no alcanza. En la línea A-B-C-D, con E vecino de B y de C, si E retransmite el HELLO de A antes que C, C cancelaría y D nunca lo recibiría. La regla que sirve es la autopoda: C cancela solo si cada uno de sus vecinos es vecino de algún nodo que C escuchó retransmitir esa copia, o es uno de esos nodos. En el ejemplo, B y E cubren {A, B, C, E}, falta D y C retransmite, así que ese caso sirve de prueba. Hacen falta las listas de vecinos de cada vecino, que llegan en los HELLO directos, unos 512 bytes, y el identificador del nodo que retransmitió cada copia, 2 bytes más en el `RELAYED_HELLO`. Con una tabla vieja puede cancelar de más, y el HELLO siguiente lo repara.
+El pedido de estado ([ADR 0016](adrs/0016-status-request-with-route.md)) no se probó con más de cinco nodos. Para una red más grande quedan estas ideas:
 
-## ECHO en varios saltos
-
-El E1 prevé medir M4 según la cantidad de saltos. Hoy el ECHO no se retransmite: mide un único enlace. Un ECHO multisalto necesita una regla de retransmisión propia, dirigida a un destino, y una forma de contar los saltos, porque la trama no tiene contador ([ADR 0005](adrs/0005-frame-without-hop-count.md)).
+- Que un nodo de la ruta junte en una sola trama las respuestas que tiene en espera, en lugar de retransmitir una por una. Cerca del nodo que pide pasan las respuestas de toda la red.
+- Que el panel elija otra ruta cuando un nodo no responde. La respuesta vuelve por el camino de la primera copia del pedido que el nodo escuchó, y un enlace que solo funciona en un sentido la pierde siempre. Con las listas de vecinos de las demás respuestas, el panel puede armar una ruta distinta para un pedido a ese nodo.
+- Escuchar el canal antes de transmitir, con la detección de actividad de canal de RadioLib (`scanChannel()`), además de la espera al azar.
+- Un pedido con el largo del cuerpo a elección, como el del ECHO, para medir M4 en varios saltos con tramas de distinto tamaño. Hoy el pedido a un nodo mide la latencia con el largo que tengan el pedido y la respuesta.
 
 ## Supresión de envíos en la malla
 
@@ -20,11 +21,11 @@ Hoy no se detectan dos imágenes distintas con la misma versión ([ADR 0010](adr
 
 ## Resultados de la VM desde cualquier nodo
 
-El RF1 pide que los resultados de cada nodo se vean desde una computadora conectada a cualquier nodo, y el RF8 y M5 piden compararlos con el intérprete de referencia según el programa y la versión que cada nodo tiene activos. Hoy los `PRINT` salen solo por la consola y el OLED del nodo que ejecuta el programa. El E1 los ponía en el HELLO, pero el HELLO tiene que seguir siendo corto ([ADR 0010](adrs/0010-receiver-driven-repair.md)) y un programa puede ejecutar hasta diez `PRINT` por segundo. Las fallas ya viajan en el byte de estado de la VM del HELLO ([ADR 0011](adrs/0011-implicit-activation-without-rollback.md)). Cada resultado que viaje por LoRa tiene que indicar la versión activa y el número de salida que lo produjeron. Quedan por discutir estas opciones:
+El RF1 pide que los resultados de cada nodo se vean desde una computadora conectada a cualquier nodo, y el RF8 y M5 piden compararlos con el intérprete de referencia según el programa y la versión que cada nodo tiene activos. Hoy los `PRINT` salen solo por la consola y el OLED del nodo que ejecuta el programa. El E1 los ponía en el HELLO, pero el HELLO tiene que seguir siendo corto ([ADR 0010](adrs/0010-receiver-driven-repair.md)) y un programa puede ejecutar hasta diez `PRINT` por segundo. Las fallas ya viajan en el byte de estado de la VM de la respuesta de estado ([ADR 0011](adrs/0011-implicit-activation-without-rollback.md)). Cada resultado que viaje por LoRa tiene que indicar la versión activa y el número de salida que lo produjeron. Quedan por discutir estas opciones:
 
 - Un mensaje propio cada tanto con las últimas salidas y sus números, sin reparación: se pierde con la misma probabilidad que cualquier otro paquete, pero el número de salida muestra qué faltó.
 - El estado de la VM cada tanto: los cuatro registros, el PC, la pila de retorno con su profundidad y el número de salida, 39 bytes. Como la VM es determinista, el panel puede seguir la ejecución desde ese estado y compararla con la que el nodo informe después.
-- Una consulta del panel a un nodo remoto por LoRa: solo lee, pero suma un mensaje de pedido entre nodos.
+- Sumar las últimas salidas, con sus números, al estado que lleva la respuesta de un pedido de estado ([ADR 0016](adrs/0016-status-request-with-route.md)): el pedido entre nodos ya existe y el panel elige cuándo pagarlo, pero entre un pedido y el siguiente se pierden las salidas que no entran en la respuesta.
 
 ## Pérdida según el tamaño del fragmento
 

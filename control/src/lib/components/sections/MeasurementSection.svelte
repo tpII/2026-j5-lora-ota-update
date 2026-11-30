@@ -225,6 +225,16 @@
       />
     {/if}
 
+    <div class="flex flex-col gap-2">
+      <span class="panel-caption">Eventos sin resumir</span>
+      <p class="panel-hint">
+        Guarda todo lo que el panel registró de sus nodos, sin calcular nada. Sirve en una computadora que solo
+        escucha: por ejemplo, la que está conectada a un receptor de una actualización que cargó otro panel, cuyos
+        reportes y cuyo evento image dan su M3.
+      </p>
+      <MeasurementExportAction {panel} kind="events" label="Exportar los eventos" disabled={panel.journalSize === 0} />
+    </div>
+
     <div class="flex flex-wrap gap-2">
       <button type="button" class="panel-button panel-button-danger" disabled={recordEmpty} onclick={clearRecord}>
         Descartar el registro

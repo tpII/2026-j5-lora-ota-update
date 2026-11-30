@@ -57,18 +57,16 @@ export type UpdateSummaryColumn = (typeof UPDATE_SUMMARY_COLUMNS)[number];
 export type UpdateSummaryRow = { readonly [Column in UpdateSummaryColumn]: CsvValue };
 
 /**
- * The board model of every node the events name: consoles, senders of a HELLO or RELAYED_HELLO and
- * neighbors.
+ * The board model of every node that told it: the consoles and the nodes that answered a status
+ * request. A HELLO and a `neighbor` event do not carry the model.
  */
 export function boardModelsOf(events: Iterable<NodeConsoleEvent>): Map<NodeIdentifier, BoardModel> {
   const models = new Map<NodeIdentifier, BoardModel>();
   for (const { node, event } of events) {
     if (event.ev === "boot" || event.ev === "status") {
       models.set(node, event.model);
-    } else if ((event.ev === "hello" || event.ev === "relayed_hello") && event.model !== null) {
+    } else if (event.ev === "status_reply" && event.model !== null) {
       models.set(event.src, event.model);
-    } else if (event.ev === "neighbor" && event.model !== null) {
-      models.set(event.id, event.model);
     }
   }
   return models;
@@ -143,6 +141,18 @@ export interface UpdateMetadataCommand {
   readonly version: number;
 }
 
+/** The commands the panel sent, as metadata.json lists them. */
+export function describeUpdateCommands(
+  commands: readonly UpdateCommandRecord[],
+): UpdateMetadataCommand[] {
+  return commands.map((record) => ({
+    node: record.node,
+    host_time: record.hostTime,
+    command: record.command.kind,
+    version: record.command.version,
+  }));
+}
+
 export const UPDATE_SUMMARY_TABLE: CsvTable<UpdateSummaryRow> = {
   fileName: SUMMARY_FILE_NAME,
   description:
@@ -180,12 +190,7 @@ export function buildUpdateExport(input: UpdateExportInput): MeasurementExport {
     activate_host_time: metrics.activateHostTime,
     nodes: metrics.nodes,
   }));
-  const commands: UpdateMetadataCommand[] = input.commands.map((record) => ({
-    node: record.node,
-    host_time: record.hostTime,
-    command: record.command.kind,
-    version: record.command.version,
-  }));
+  const commands = describeUpdateCommands(input.commands);
   return measurementExportOf(UPDATE_EXPORT_LAYOUT, {
     description: input.description,
     nodes: input.nodes,

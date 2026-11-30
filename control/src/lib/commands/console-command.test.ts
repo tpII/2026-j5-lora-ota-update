@@ -8,7 +8,9 @@ import {
   buildPresenceOffCommand,
   buildRadioSetCommand,
   buildRunCommand,
+  buildStatusRequestCommand,
   formatFrequencyArgument,
+  STATUS_REQUEST_COMMAND,
   type CommandResult,
 } from "./console-command.ts";
 import type { RadioSettingChanges } from "$lib/radio/radio-settings.ts";
@@ -20,6 +22,7 @@ import {
   IMAGE_SIGNATURE_SIZE,
   MAXIMUM_IMAGE_SIZE,
   MAXIMUM_IMAGE_VERSION,
+  MAXIMUM_ROUTE_LENGTH,
   PROGRAM_CAPACITY,
 } from "$lib/protocol/protocol-contract.ts";
 import signedImageVector from "../../../../firmware/protocol/test-vectors/signed-image.json";
@@ -129,6 +132,26 @@ describe("buildEchoCommand", () => {
     expect(problemFieldsOf(buildEchoCommand("5C2"))).toEqual(["id"]);
     expect(problemFieldsOf(buildEchoCommand("5C21", 3))).toEqual(["size"]);
     expect(problemFieldsOf(buildEchoCommand("5C21", 240))).toEqual(["size"]);
+  });
+});
+
+describe("buildStatusRequestCommand", () => {
+  it("writes the node and then the nodes of the route, in uppercase", () => {
+    expect(STATUS_REQUEST_COMMAND).toBe("status_request");
+    expect(commandOf(buildStatusRequestCommand("e720"))).toBe("status_request E720");
+    expect(commandOf(buildStatusRequestCommand("E720", ["c3a1", "D6D8"]))).toBe(
+      "status_request E720 C3A1 D6D8",
+    );
+  });
+
+  it("refuses reserved identifiers, repeated nodes and routes that are too long", () => {
+    expect(problemFieldsOf(buildStatusRequestCommand("FFFF"))).toEqual(["id"]);
+    expect(problemFieldsOf(buildStatusRequestCommand("E720", ["0000"]))).toEqual(["via"]);
+    expect(problemFieldsOf(buildStatusRequestCommand("E720", ["C3A1", "C3A1"]))).toEqual(["via"]);
+    expect(problemFieldsOf(buildStatusRequestCommand("E720", ["E720"]))).toEqual(["via"]);
+    const longRoute = Array.from({ length: MAXIMUM_ROUTE_LENGTH + 1 }, (_, index) => `00A${index}`);
+    expect(problemFieldsOf(buildStatusRequestCommand("E720", longRoute))).toEqual(["via"]);
+    expect(buildStatusRequestCommand("E720", longRoute.slice(1)).valid).toBe(true);
   });
 });
 

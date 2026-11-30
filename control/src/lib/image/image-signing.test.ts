@@ -16,6 +16,7 @@ import {
 import { formatHex, parseHex } from "$lib/utils/hex.ts";
 import {
   DEFAULT_OPERATOR_PUBLIC_KEY,
+  importDefaultOperatorKey,
   buildSignedMessage,
   generateOperatorKeyPair,
   importOperatorPrivateKey,
@@ -121,6 +122,12 @@ describe("image format", () => {
 describe("image signing", () => {
   it("imports the default private key and derives its public key", async () => {
     const key = await defaultKey();
+    expect(key.publicKey).toBe(DEFAULT_OPERATOR_PUBLIC_KEY);
+    expect(key.isDefault).toBe(true);
+  });
+
+  it("carries the default pair of the repository", async () => {
+    const key = await importDefaultOperatorKey();
     expect(key.publicKey).toBe(DEFAULT_OPERATOR_PUBLIC_KEY);
     expect(key.isDefault).toBe(true);
   });

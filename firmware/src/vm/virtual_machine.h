@@ -99,7 +99,7 @@ public:
   VmFault fault() const { return fault_; }
   uint16_t faultAddress() const { return faultAddress_; }
   // Last fault since the program was loaded, or None, and whether the program faulted since the
-  // last HELLO: the state that the HELLO announces
+  // last HELLO: the state that a STATUS_REPLY reports
   // (docs/adrs/0011-implicit-activation-without-rollback.md).
   VmFault lastFault() const { return lastFault_; }
   bool hasFaultedSinceReport() const { return faultedSinceReport_; }

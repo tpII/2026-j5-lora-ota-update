@@ -223,13 +223,6 @@ void TransferService::onNeighborHello(uint16_t source, const AnnouncedState &ann
   }
 }
 
-void TransferService::onRelayedHello(uint16_t source, const AnnouncedState &announced,
-                                     uint32_t nowMillis) {
-  if (announced.version == availableVersion_) {
-    listener_->onActivationWanted(ActivationCause::RelayedHello, source, nowMillis);
-  }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Transmission
 

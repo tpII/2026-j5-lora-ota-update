@@ -25,7 +25,7 @@ Mientras no exista la OTA, el operador carga el programa con `load_program <vers
 - La aritmética da la vuelta en complemento a dos; la división y el resto por cero son fallas, igual que `CALL` con la pila de retorno llena y `RET` con la pila vacía.
 - La métrica M5 del E1 se mide sobre la secuencia de salidas, no por ticks: cada `vm_print` lleva su número desde la activación, y la salida n del nodo se compara con la salida n del intérprete de referencia.
 - El bit 3 del byte `vm` del HELLO indica si el programa falló desde el HELLO anterior ([ADR 0011](0011-implicit-activation-without-rollback.md)), porque un programa continuo puede no volver a terminar nunca.
-- Los códigos de falla del HELLO se renumeraron: quedan `division_by_zero`, `end_of_program`, `stack_overflow` y `stack_underflow`. Un nodo con un firmware anterior informa mal el nombre de la falla de un vecino.
+- Los códigos de falla del byte `vm`, que desde la [ADR 0016](0016-status-request-with-route.md) viaja en la respuesta de estado y no en el HELLO, se renumeraron: quedan `division_by_zero`, `end_of_program`, `stack_overflow` y `stack_underflow`. Un nodo con un firmware anterior informa mal el nombre de la falla de un vecino.
 - Un programa que imprime dentro de un cálculo largo se demora 100 ms en cada salida.
 - El nodo reserva espacio para la línea larga, hoy la de `load_image`, en el búfer de la serie y en el del bucle; el WebSocket reserva cada línea con su largo.
 - La versión activa viaja en el campo `version` del HELLO y no se conserva al reiniciar: el nodo vuelve a la versión 0, el programa de fábrica, que está vacío.

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -18,12 +19,14 @@
 #include "host_test_harness.h"
 #include "messages/echo_message.h"
 #include "messages/hello_message.h"
+#include "messages/status_message.h"
 #include "messages/test_message.h"
 #include "network/neighbor_table.h"
 #include "radio/time_on_air.h"
 #include "services/activation_controller.h"
 #include "services/echo_service.h"
 #include "services/presence_service.h"
+#include "services/status_service.h"
 #include "services/test_run_service.h"
 #include "signed_image_builder.h"
 #include "simulated_network.h"
@@ -125,7 +128,7 @@ J5_HOST_TEST(testNodeEvents) {
   writeBootEvent(events, 0x3A7F, BoardModel::HeltecV2, 3);
   CHECK(console.output.text() == std::string(R"({"t":12,"ev":"boot","id":"3A7F","model":"V2",)") +
                                      R"("epoch":3,"firmware":")" + FIRMWARE_VERSION +
-                                     R"(","protocol":3,"key":"default","operator_key":"default"})");
+                                     R"(","protocol":4,"key":"default","operator_key":"default"})");
   console.clear();
 
   writeStatusEvent(events, 0x3A7F, BoardModel::HeltecV43, 3, NodeCounters{10, 20, 1, 200000});
@@ -208,25 +211,15 @@ J5_HOST_TEST(testNodeEvents) {
 // ---------------------------------------------------------------------------------------------
 // Presence
 
-// Records the HELLO and RELAYED_HELLO messages that presence passes on.
+// Records the HELLO messages of the neighbors that presence passes on.
 class RecordingHelloListener : public HelloListener {
 public:
   std::vector<std::string> hellos;
 
   void onNeighborHello(uint16_t source, const AnnouncedState &announced,
                        uint32_t nowMillis) override {
-    record("", source, announced, nowMillis);
-  }
-  void onRelayedHello(uint16_t source, const AnnouncedState &announced,
-                      uint32_t nowMillis) override {
-    record("relayed ", source, announced, nowMillis);
-  }
-
-private:
-  void record(const char *kind, uint16_t source, const AnnouncedState &announced,
-              uint32_t nowMillis) {
     char text[48];
-    std::snprintf(text, sizeof(text), "%s%04X v%u at %u", kind, source,
+    std::snprintf(text, sizeof(text), "%04X v%u at %u", source,
                   static_cast<unsigned>(announced.version), static_cast<unsigned>(nowMillis));
     hellos.push_back(text);
   }
@@ -242,20 +235,7 @@ struct PresenceNode {
   PresenceNode() { presence.begin(console.events, neighbors, listener, 0); }
 };
 
-static HelloMessage neighborHello() {
-  HelloMessage message{};
-  message.announced.modelKnown = true;
-  message.announced.model = BoardModel::HeltecV43;
-  message.announced.lastFault = VmFault::DivisionByZero;
-  message.announced.vmFailing = true;
-  message.announced.version = 3;
-  message.announced.available = 4;
-  message.announced.transmitted = 120;
-  message.neighborCount = 2;
-  message.neighbors[0] = HelloNeighborEntry{OWN_NODE_ID, -70, 6.25f};
-  message.neighbors[1] = HelloNeighborEntry{0x00F4, -101, -3.5f};
-  return message;
-}
+static HelloMessage neighborHello() { return HelloMessage{AnnouncedState{3, 4}}; }
 
 J5_HOST_TEST(testPresenceHelloEvents) {
   PresenceNode node;
@@ -267,103 +247,36 @@ J5_HOST_TEST(testPresenceHelloEvents) {
   const FrameHeader header = frameHeader(MessageType::Hello, 0x3A7F, BROADCAST_NODE_ID, 2, 17);
   presence.handleHello(header, neighborHello(), receivedFrame(-71.5f, 6.25f, 1234.6f), 1000);
   CHECK(console.output.text() ==
-        R"({"t":1000,"ev":"hello","src":"3A7F","epoch":2,"seq":17,"model":"V4.3","version":3,)"
-        R"("available":4,"vm_fault":"division_by_zero","vm_failing":true,"tx":120,"rssi":-71.5,)"
-        R"("snr":6.25,"ferr":1235,"neighbors":[{"id":"1A2B","rssi":-70,"snr":6.25},)"
-        R"({"id":"00F4","rssi":-101,"snr":-3.5}]})"
+        R"({"t":1000,"ev":"hello","src":"3A7F","epoch":2,"seq":17,"version":3,"available":4,)"
+        R"("rssi":-71.5,"snr":6.25,"ferr":1235})"
         "\nhello 3A7F -72 dBm");
   // The listener hears the HELLO after its event.
   CHECK(node.listener.hellos.size() == 1 && node.listener.hellos[0] == "3A7F v3 at 1000");
   CHECK(neighbors.neighbors(1000).size() == 1);
   CHECK(neighbors.neighbors(1000).begin()->announced.version == 3);
 
-  // The neighbor events of status share the fields of the HELLO; a neighbor heard only through
-  // other frames has announced nothing yet.
+  // The neighbor events of status carry what the last HELLO announced; a neighbor heard only
+  // through other frames has announced nothing yet.
   neighbors.recordFrame(0x00F4, -90.0f, 1.0f, 2000);
   console.clear();
   console.output.millis = 3500;
   presence.reportNeighbors(3500);
   CHECK(console.output.text() ==
-        R"({"t":3500,"ev":"neighbor","id":"3A7F","model":"V4.3","version":3,"available":4,)"
-        R"("vm_fault":"division_by_zero","vm_failing":true,"tx":120,"rssi":-71.5,"snr":6.25,)"
-        R"("age":2500})"
+        R"({"t":3500,"ev":"neighbor","id":"3A7F","version":3,"available":4,"rssi":-71.5,)"
+        R"("snr":6.25,"age":2500})"
         "\n"
-        R"({"t":3500,"ev":"neighbor","id":"00F4","model":null,"version":0,"available":0,)"
-        R"("vm_fault":null,"vm_failing":false,"tx":0,"rssi":-90,"snr":1,"age":1500})");
+        R"({"t":3500,"ev":"neighbor","id":"00F4","version":null,"available":null,"rssi":-90,)"
+        R"("snr":1,"age":1500})");
 
-  // The HELLO of the node lists its neighbors with the resolution of the body.
-  AnnouncedState own{};
-  own.modelKnown = true;
-  own.model = BoardModel::HeltecV2;
-  own.version = 1;
-  own.available = 2;
-  own.transmitted = 9;
+  // The HELLO of the node carries its versions and nothing about its neighbors.
+  const AnnouncedState own{1, 2};
   FrameDescription description{};
   uint8_t payload[MAXIMUM_PAYLOAD_SIZE];
   const size_t length = presence.buildHello(own, 4000, description, payload);
   CHECK(description.type == MessageType::Hello && description.destination == BROADCAST_NODE_ID);
   HelloMessage sent{};
-  CHECK(decodeHello(payload, length, sent) && sent.neighborCount == 2);
+  CHECK(length == HELLO_SIZE && decodeHello(payload, length, sent));
   CHECK(sent.announced.version == 1 && sent.announced.available == 2);
-  CHECK(sent.neighbors[0].id == 0x3A7F && sent.neighbors[0].rssi == -72);
-  CHECK(sent.neighbors[1].id == 0x00F4 && sent.neighbors[1].rssi == -90);
-}
-
-// A RELAYED_HELLO brings the state of a farther node: its event has the fields of hello without
-// the quality of the frame, which is that of the node that relayed it, and it leaves the neighbor
-// table alone.
-J5_HOST_TEST(testPresenceRelayedHelloEvents) {
-  PresenceNode node;
-  node.console.output.millis = 1500;
-  const FrameHeader header =
-      frameHeader(MessageType::RelayedHello, 0x3A7F, BROADCAST_NODE_ID, 2, 18);
-  node.presence.handleRelayedHello(header, neighborHello(), 1500);
-  CHECK(node.console.output.text() ==
-        R"({"t":1500,"ev":"relayed_hello","src":"3A7F","epoch":2,"seq":18,"model":"V4.3",)"
-        R"("version":3,"available":4,"vm_fault":"division_by_zero","vm_failing":true,"tx":120,)"
-        R"("neighbors":[{"id":"1A2B","rssi":-70,"snr":6.25},)"
-        R"({"id":"00F4","rssi":-101,"snr":-3.5}]})"
-        "\nhello 3A7F relayed");
-  CHECK(node.listener.hellos.size() == 1 && node.listener.hellos[0] == "relayed 3A7F v3 at 1500");
-  CHECK(node.neighbors.neighbors(1500).size() == 0);
-}
-
-// The copies that wait to be relayed: one per source, the newest replacing the one that waits,
-// the oldest leaving when every place is taken, and the first wait to end going out first.
-J5_HOST_TEST(testPresenceRelayCopies) {
-  PresenceNode node;
-  PresenceService &presence = node.presence;
-  const uint8_t body[] = {0x01, 0x02, 0x03};
-  RelayCopy copy{};
-  CHECK(!presence.takeDueRelay(0, copy));
-
-  presence.offerRelay(frameHeader(MessageType::Hello, 0x0001, BROADCAST_NODE_ID, 1, 10), body,
-                      sizeof(body), 0, 100);
-  presence.offerRelay(frameHeader(MessageType::RelayedHello, 0x0001, BROADCAST_NODE_ID, 1, 11),
-                      body, 2, 0, 200);
-  CHECK(presence.takeDueRelay(200, copy));
-  CHECK(copy.source == 0x0001 && copy.epoch == 1 && copy.sequence == 11 && copy.length == 2);
-  CHECK(copy.body[0] == 0x01 && copy.body[1] == 0x02);
-  CHECK(!presence.takeDueRelay(200, copy));
-
-  // With every place taken, source 1, kept longest, leaves for the last one; the waits end in the
-  // order of the offers.
-  for (uint16_t source = 1; source <= RELAY_PENDING_COPIES + 1; ++source) {
-    presence.offerRelay(frameHeader(MessageType::Hello, source, BROADCAST_NODE_ID, 1, 1), body,
-                        sizeof(body), 0, 1000 + source);
-  }
-  std::vector<uint16_t> sources;
-  while (presence.takeDueRelay(2000, copy)) {
-    sources.push_back(copy.source);
-  }
-  CHECK(sources.size() == RELAY_PENDING_COPIES);
-  CHECK(sources.front() == 2 && sources.back() == RELAY_PENDING_COPIES + 1);
-  CHECK(std::find(sources.begin(), sources.end(), 1) == sources.end());
-
-  presence.offerRelay(frameHeader(MessageType::Hello, 0x0002, BROADCAST_NODE_ID, 1, 2), body,
-                      sizeof(body), 0, 3000);
-  presence.discardRelays();
-  CHECK(!presence.takeDueRelay(4000, copy));
 }
 
 // The hold of the HELLO messages, on a node connected as on the board.
@@ -518,6 +431,369 @@ J5_HOST_TEST(testEchoResponder) {
   console.clear();
   echo.onTransmitStarted(first, TransmitTiming{2600, 0, 0, 30000});
   CHECK(console.output.lines.empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Status requests
+
+static StatusRoute routeOf(std::initializer_list<uint16_t> nodes) {
+  StatusRoute route{};
+  for (const uint16_t node : nodes) {
+    route.nodes[route.length++] = node;
+  }
+  return route;
+}
+
+static std::string routeText(const StatusRoute &route) {
+  std::string text;
+  for (uint8_t index = 0; index < route.length; ++index) {
+    char node[8];
+    std::snprintf(node, sizeof(node), "%s%04X", index == 0 ? "" : ",", route.nodes[index]);
+    text += node;
+  }
+  return text.empty() ? "-" : text;
+}
+
+// A frame of the status service as "<type> to <destination>: n <number> of <requester>, node
+// <node>, route <route>".
+static std::string describeStatusFrame(const StatusFrame &frame) {
+  StatusRequestMessage request{};
+  StatusReplyMessage reply{};
+  char text[96];
+  if (frame.type == MessageType::StatusRequest &&
+      decodeStatusRequest(frame.body, frame.length, request)) {
+    std::snprintf(text, sizeof(text), "request to %04X: n %u of %04X, node %04X, route %s",
+                  frame.destination, request.number, request.requester, request.node,
+                  routeText(request.route).c_str());
+    return text;
+  }
+  if (frame.type == MessageType::StatusReply &&
+      decodeStatusReply(frame.body, frame.length, reply)) {
+    std::snprintf(text, sizeof(text), "reply to %04X: n %u of %04X, node %04X, route %s",
+                  frame.destination, reply.number, reply.requester, reply.node,
+                  routeText(reply.route).c_str());
+    return text;
+  }
+  return "invalid";
+}
+
+// The frames of the service whose wait ended by nowMillis, described and sorted.
+static std::vector<std::string> takeStatusFrames(StatusService &status, uint32_t nowMillis) {
+  std::vector<std::string> frames;
+  StatusFrame frame{};
+  while (status.takeDueFrame(nowMillis, frame)) {
+    frames.push_back(describeStatusFrame(frame));
+  }
+  std::sort(frames.begin(), frames.end());
+  return frames;
+}
+
+static NodeState nodeStateWithVersions(uint32_t version, uint32_t available) {
+  NodeState state{};
+  state.modelKnown = true;
+  state.model = BoardModel::HeltecV43;
+  state.version = version;
+  state.available = available;
+  state.transmitted = 12;
+  return state;
+}
+
+// A request to every node: each node relays it once, with itself at the end of the route, and
+// answers it, both after a random wait.
+J5_HOST_TEST(testStatusBroadcastRequest) {
+  RecordingConsole console;
+  NeighborTable neighbors;
+  StatusService status;
+  status.begin(console.events, neighbors, OWN_NODE_ID, 100);
+  const RadioSettings settings = defaultRadioSettings();
+  const NodeState state = nodeStateWithVersions(7, 9);
+  neighbors.recordFrame(0x00F4, -71.2f, 9.5f, 900);
+  const uint32_t now = 1000;
+  const uint32_t relayWait =
+      STATUS_RELAY_DELAY_TIMES_ON_AIR *
+      computeTimeOnAirMicros(FRAME_OVERHEAD + MAXIMUM_STATUS_REQUEST_SIZE, settings) / 1000;
+  // The reply of a node with one neighbor and one node in its route.
+  const size_t replyLength = STATUS_FIXED_SIZE + STATUS_ROUTE_ENTRY_SIZE + NODE_STATE_FIXED_SIZE +
+                             NODE_STATE_NEIGHBOR_SIZE;
+  const uint32_t replyWait = STATUS_REPLY_DELAY_TIMES_ON_AIR * 2 *
+                             computeTimeOnAirMicros(FRAME_OVERHEAD + replyLength, settings) / 1000;
+  const uint32_t later = now + relayWait + replyWait;
+  const auto request = [&](uint16_t number, uint16_t sender, const StatusRoute &route,
+                           bool suspended = false, uint16_t requester = 0x3A7F) {
+    status.handleRequest(
+        frameHeader(MessageType::StatusRequest, sender, BROADCAST_NODE_ID, 1, number),
+        StatusRequestMessage{number, requester, BROADCAST_NODE_ID, route}, state, suspended,
+        settings, now);
+  };
+
+  // From the requester itself: the node answers it straight, because its HELLO does not carry
+  // its state, and relays the request.
+  request(7, 0x3A7F, routeOf({}));
+  StatusFrame frame{};
+  CHECK(!status.takeDueFrame(now - 1, frame));
+  CHECK(takeStatusFrames(status, later) ==
+        (std::vector<std::string>{"reply to 3A7F: n 7 of 3A7F, node 1A2B, route -",
+                                  "request to FFFF: n 7 of 3A7F, node FFFF, route 1A2B"}));
+  // The same request through another node: the node already handled it.
+  request(7, 0x00F4, routeOf({0x00F4}));
+  CHECK(takeStatusFrames(status, later).empty());
+
+  // Through a relay: the reply goes back to the node that relayed the request, with the route it
+  // took, and the request goes on with this node at the end of its route.
+  request(8, 0x00F4, routeOf({0x00F4}));
+  StatusFrame waiting[2] = {};
+  CHECK(status.takeDueFrame(later, waiting[0]) && status.takeDueFrame(later, waiting[1]));
+  CHECK(!status.takeDueFrame(later, frame));
+  const StatusFrame &reply = waiting[0].type == MessageType::StatusReply ? waiting[0] : waiting[1];
+  const StatusFrame &relayed =
+      waiting[0].type == MessageType::StatusReply ? waiting[1] : waiting[0];
+  CHECK(describeStatusFrame(relayed) == "request to FFFF: n 8 of 3A7F, node FFFF, route 00F4,1A2B");
+  CHECK(describeStatusFrame(reply) == "reply to 00F4: n 8 of 3A7F, node 1A2B, route 00F4");
+  StatusReplyMessage sent{};
+  CHECK(reply.length == replyLength && decodeStatusReply(reply.body, reply.length, sent));
+  CHECK(sent.state.version == 7 && sent.state.available == 9);
+  CHECK(sent.state.transmitted == 12 && sent.state.neighborCount == 1);
+  CHECK(sent.state.neighbors[0].id == 0x00F4 && sent.state.neighbors[0].rssi == -71);
+
+  // Never: its own request, a request whose route already lists the node, one whose frame and
+  // body disagree on who answers, and any request while the node is suspended.
+  request(9, 0x00F4, routeOf({0x00F4}), false, OWN_NODE_ID);
+  request(10, 0x00F4, routeOf({0x5C21, OWN_NODE_ID, 0x00F4}));
+  status.handleRequest(frameHeader(MessageType::StatusRequest, 0x00F4, BROADCAST_NODE_ID, 1, 11),
+                       StatusRequestMessage{11, 0x3A7F, OWN_NODE_ID, routeOf({0x00F4})}, state,
+                       false, settings, now);
+  request(12, 0x00F4, routeOf({0x00F4}), true);
+  CHECK(takeStatusFrames(status, later).empty());
+  // The suspended node did not handle the request, so it handles a later copy.
+  request(12, 0x00F4, routeOf({0x00F4}));
+  CHECK(takeStatusFrames(status, later).size() == 2);
+
+  // A request whose route is full is answered and goes no further.
+  request(13, 0x0008, routeOf({1, 2, 3, 4, 5, 6, 7, 8}));
+  CHECK(
+      takeStatusFrames(status, now + 60000) ==
+      std::vector<std::string>{
+          "reply to 0008: n 13 of 3A7F, node 1A2B, route 0001,0002,0003,0004,0005,0006,0007,0008"});
+
+  // The node remembers the last STATUS_REMEMBERED_REQUESTS requests it handled.
+  for (uint16_t number = 20; number < 20 + STATUS_REMEMBERED_REQUESTS; ++number) {
+    request(number, 0x3A7F, routeOf({}));
+    request(number, 0x3A7F, routeOf({}));
+    CHECK(takeStatusFrames(status, later).size() == 2);
+  }
+  request(13, 0x3A7F, routeOf({}));
+  CHECK(takeStatusFrames(status, later).size() == 2);
+
+  // STATUS_PENDING_FRAMES frames wait at most; a suspension drops them all.
+  for (uint16_t number = 40; number < 40 + STATUS_PENDING_FRAMES + 1; ++number) {
+    request(number, 0x3A7F, routeOf({}));
+  }
+  CHECK(takeStatusFrames(status, later).size() == STATUS_PENDING_FRAMES);
+  request(60, 0x3A7F, routeOf({}));
+  status.discardFrames();
+  CHECK(takeStatusFrames(status, later).empty());
+  CHECK(console.output.lines.empty());
+}
+
+// A request to one node follows its route: the nodes of the route relay it and the node answers,
+// all of them at once.
+J5_HOST_TEST(testStatusDirectedRequest) {
+  RecordingConsole console;
+  NeighborTable neighbors;
+  StatusService status;
+  status.begin(console.events, neighbors, OWN_NODE_ID, 100);
+  const RadioSettings settings = defaultRadioSettings();
+  const NodeState state = nodeStateWithVersions(7, 9);
+  const uint32_t now = 1000;
+  const auto request = [&](uint16_t sender, uint16_t node, const StatusRoute &route,
+                           bool suspended = false) {
+    status.handleRequest(frameHeader(MessageType::StatusRequest, sender, OWN_NODE_ID, 1, 5),
+                         StatusRequestMessage{5, 0x3A7F, node, route}, state, suspended, settings,
+                         now);
+  };
+  const auto only = [](const char *frame) { return std::vector<std::string>{frame}; };
+
+  // The node answers, and the reply takes the route back.
+  request(0x3A7F, OWN_NODE_ID, routeOf({}));
+  CHECK(takeStatusFrames(status, now) == only("reply to 3A7F: n 5 of 3A7F, node 1A2B, route -"));
+  request(0x5C21, OWN_NODE_ID, routeOf({0x00F4, 0x5C21}));
+  CHECK(takeStatusFrames(status, now) ==
+        only("reply to 5C21: n 5 of 3A7F, node 1A2B, route 00F4,5C21"));
+  // A node of the route passes the request on to the next one, or to the node after the last.
+  request(0x00F4, 0x2222, routeOf({0x00F4, OWN_NODE_ID, 0x5C21}));
+  CHECK(takeStatusFrames(status, now) ==
+        only("request to 5C21: n 5 of 3A7F, node 2222, route 00F4,1A2B,5C21"));
+  request(0x00F4, 0x2222, routeOf({0x00F4, OWN_NODE_ID}));
+  CHECK(takeStatusFrames(status, now) ==
+        only("request to 2222: n 5 of 3A7F, node 2222, route 00F4,1A2B"));
+  // The same request again is relayed again: nothing is remembered of a directed request.
+  request(0x00F4, 0x2222, routeOf({0x00F4, OWN_NODE_ID}));
+  CHECK(takeStatusFrames(status, now).size() == 1);
+
+  // A node that the request does not name does nothing, and neither does a suspended node.
+  request(0x00F4, 0x2222, routeOf({0x00F4}));
+  request(0x3A7F, OWN_NODE_ID, routeOf({}), true);
+  request(0x00F4, 0x2222, routeOf({0x00F4, OWN_NODE_ID}), true);
+  CHECK(takeStatusFrames(status, now).empty() && console.output.lines.empty());
+}
+
+// A reply travels the route of its request backwards, byte for byte, down to its requester, which
+// emits status_reply.
+J5_HOST_TEST(testStatusReplies) {
+  RecordingConsole console;
+  NeighborTable neighbors;
+  StatusService status;
+  status.begin(console.events, neighbors, OWN_NODE_ID, 100);
+  const uint32_t now = 1000;
+  StatusReplyMessage reply{5, 0x3A7F, 0x2222, routeOf({0x00F4, OWN_NODE_ID, 0x5C21}),
+                           nodeStateWithVersions(7, 9)};
+  reply.state.neighborCount = 1;
+  reply.state.neighbors[0] = HeardNeighbor{0x5C21, -71, 9.5f};
+  uint8_t body[MAXIMUM_STATUS_REPLY_SIZE];
+  size_t length = 0;
+  const auto receive = [&](uint16_t sender, uint16_t destination, bool suspended = false,
+                           int64_t receivedAtMicros = 0) {
+    length = encodeStatusReply(reply, body);
+    status.handleReply(frameHeader(MessageType::StatusReply, sender, destination, 1, 9), reply,
+                       body, length, receivedFrame(-80.0f, 7.0f, 0.0f, receivedAtMicros), suspended,
+                       now);
+  };
+
+  receive(0x5C21, OWN_NODE_ID);
+  StatusFrame relayed{};
+  CHECK(status.takeDueFrame(now, relayed) && relayed.type == MessageType::StatusReply);
+  CHECK(relayed.destination == 0x00F4 && relayed.length == length);
+  CHECK(std::memcmp(relayed.body, body, length) == 0);
+  // The first node of the route hands the reply to the requester.
+  reply.route = routeOf({OWN_NODE_ID, 0x5C21});
+  receive(0x5C21, OWN_NODE_ID);
+  CHECK(status.takeDueFrame(now, relayed) && relayed.destination == 0x3A7F);
+  // Not relayed: a reply for another node or for every node, one whose route does not list this
+  // node, and any reply while the node is suspended.
+  receive(0x5C21, 0x00F4);
+  receive(0x5C21, BROADCAST_NODE_ID);
+  receive(0x5C21, OWN_NODE_ID, true);
+  reply.route = routeOf({0x00F4, 0x5C21});
+  receive(0x5C21, OWN_NODE_ID);
+  CHECK(!status.takeDueFrame(now, relayed) && console.output.lines.empty());
+
+  // The requester reports the reply to a request to every node without a round trip time.
+  reply.requester = OWN_NODE_ID;
+  console.output.millis = 1042;
+  receive(0x00F4, OWN_NODE_ID, true);
+  const std::string state =
+      R"("model":"V4.3","version":7,"available":9,"vm_fault":null,"vm_failing":false,"tx":12,)"
+      R"("neighbors":[{"id":"5C21","rssi":-71,"snr":9.5}]})";
+  CHECK(console.output.text() ==
+        R"({"t":1042,"ev":"status_reply","src":"2222","n":5,"route":["00F4","5C21"],"rtt":null,)" +
+            state + "\nstatus 2222 3 hops");
+  CHECK(!status.takeDueFrame(now, relayed));
+}
+
+// The requests of the node itself: one to every node, which waits for nothing, and one to a node,
+// which waits for its reply until a deadline that grows with the hops of its route.
+J5_HOST_TEST(testStatusRequester) {
+  RecordingConsole console;
+  NeighborTable neighbors;
+  StatusService status;
+  status.begin(console.events, neighbors, OWN_NODE_ID, 100);
+  const RadioSettings settings = defaultRadioSettings();
+  FrameDescription description{};
+  uint8_t payload[MAXIMUM_PAYLOAD_SIZE];
+  StatusRequestMessage sent{};
+
+  size_t length =
+      status.buildRequest(BROADCAST_NODE_ID, routeOf({}), settings, description, payload);
+  CHECK(length == STATUS_FIXED_SIZE && decodeStatusRequest(payload, length, sent));
+  CHECK(sent.number == 100 && sent.requester == OWN_NODE_ID && sent.node == BROADCAST_NODE_ID);
+  CHECK(description.type == MessageType::StatusRequest);
+  CHECK(description.destination == BROADCAST_NODE_ID && !status.isRequestPending());
+  status.onTransmitStarted(description, TransmitTiming{500, 500000, 0, 18000});
+  status.poll(1000000);
+  CHECK(console.output.lines.empty());
+
+  // A request to 2222 through 00F4 and 5C21 goes to the first node of its route.
+  description = FrameDescription{};
+  const StatusRoute route = routeOf({0x00F4, 0x5C21});
+  length = status.buildRequest(0x2222, route, settings, description, payload);
+  CHECK(length == STATUS_FIXED_SIZE + 2 * STATUS_ROUTE_ENTRY_SIZE);
+  CHECK(decodeStatusRequest(payload, length, sent) && sent.number == 101 && sent.node == 0x2222);
+  CHECK(sent.route.length == 2 && sent.route.nodes[0] == 0x00F4 && sent.route.nodes[1] == 0x5C21);
+  CHECK(description.destination == 0x00F4 && status.isRequestPending());
+  // A request that waits in the queue does not expire, however long it waits.
+  status.poll(1000000);
+  CHECK(console.output.lines.empty() && status.isRequestPending());
+
+  // Three hops: for each, the request, the largest reply for the route and the margin.
+  const uint32_t requestTimeOnAir = computeTimeOnAirMicros(FRAME_OVERHEAD + length, settings);
+  const uint32_t replyTimeOnAir =
+      computeTimeOnAirMicros(FRAME_OVERHEAD + length + MAXIMUM_NODE_STATE_SIZE, settings);
+  const uint32_t deadline = 3 * (roundUpToMillis(requestTimeOnAir) +
+                                 roundUpToMillis(replyTimeOnAir) + RESPONSE_MARGIN_MS);
+  status.onTransmitStarted(description, TransmitTiming{1002, 5000000, 0, requestTimeOnAir});
+  StatusReplyMessage reply{101, OWN_NODE_ID, 0x2222, route, nodeStateWithVersions(7, 9)};
+  uint8_t body[MAXIMUM_STATUS_REPLY_SIZE];
+  const auto receive = [&](int64_t receivedAtMicros) {
+    const size_t replyLength = encodeStatusReply(reply, body);
+    status.handleReply(frameHeader(MessageType::StatusReply, 0x00F4, OWN_NODE_ID, 1, 9), reply,
+                       body, replyLength, receivedFrame(-80.0f, 7.0f, 0.0f, receivedAtMicros),
+                       false, 1100);
+  };
+  const std::string state =
+      R"("model":"V4.3","version":7,"available":9,"vm_fault":null,"vm_failing":false,"tx":12,)"
+      R"("neighbors":[]})";
+  // The reply to an earlier request, or of another node, is reported and leaves the request
+  // waiting.
+  console.output.millis = 1100;
+  reply.number = 100;
+  receive(5090000);
+  CHECK(console.output.text() ==
+        R"({"t":1100,"ev":"status_reply","src":"2222","n":100,"route":["00F4","5C21"],)"
+        R"("rtt":null,)" +
+            state + "\nstatus 2222 3 hops");
+  CHECK(status.isRequestPending());
+  console.clear();
+  reply.number = 101;
+  receive(5090500);
+  CHECK(console.output.text() ==
+        R"({"t":1100,"ev":"status_reply","src":"2222","n":101,"route":["00F4","5C21"],)"
+        R"("rtt":90500,)" +
+            state + "\nstatus 2222 3 hops");
+  CHECK(!status.isRequestPending());
+  status.poll(1002 + deadline);
+  CHECK(console.output.lines.size() == 2);
+
+  // A lost reply, with a deadline past the wrap of millis(). A neighbor is one hop away.
+  console.clear();
+  description = FrameDescription{};
+  length = status.buildRequest(0x3A7F, routeOf({}), settings, description, payload);
+  CHECK(description.destination == 0x3A7F);
+  const uint32_t neighborDeadline =
+      roundUpToMillis(computeTimeOnAirMicros(FRAME_OVERHEAD + length, settings)) +
+      roundUpToMillis(
+          computeTimeOnAirMicros(FRAME_OVERHEAD + length + MAXIMUM_NODE_STATE_SIZE, settings)) +
+      RESPONSE_MARGIN_MS;
+  const uint32_t beforeWrap = 0xFFFFFF00u;
+  const uint32_t lostMillis = beforeWrap + neighborDeadline;
+  CHECK(lostMillis < beforeWrap);
+  status.onTransmitStarted(
+      description,
+      TransmitTiming{beforeWrap, 0, 0, computeTimeOnAirMicros(FRAME_OVERHEAD + length, settings)});
+  status.poll(0xFFFFFFFFu);
+  status.poll(lostMillis - 1);
+  CHECK(console.output.lines.empty());
+  console.output.millis = lostMillis;
+  status.poll(lostMillis);
+  CHECK(console.output.text() == R"({"t":)" + std::to_string(lostMillis) +
+                                     R"(,"ev":"status_lost","dst":"3A7F","n":102,"hops":1,)"
+                                     R"("timeout":)" +
+                                     std::to_string(neighborDeadline) + "}\nstatus 3A7F lost");
+  CHECK(!status.isRequestPending());
+
+  // A request that does not go out leaves no request pending.
+  status.buildRequest(0x3A7F, routeOf({}), settings, description, payload);
+  status.onTransmitFailed(description);
+  CHECK(!status.isRequestPending());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -827,11 +1103,8 @@ J5_HOST_TEST(testActivationThroughNeighborHello) {
   services.presence.buildHello(own, 100, description, payload);
   CHECK(!services.isHelloDue(100));
 
-  HelloMessage hello{};
-  hello.announced.modelKnown = true;
-  hello.announced.model = BoardModel::HeltecV2;
-  hello.announced.version = SIGNED_IMAGE_VECTOR_VERSION;
-  hello.announced.available = SIGNED_IMAGE_VECTOR_VERSION;
+  const HelloMessage hello{
+      AnnouncedState{SIGNED_IMAGE_VECTOR_VERSION, SIGNED_IMAGE_VECTOR_VERSION}};
   console.clear();
   console.output.millis = 200;
   services.presence.handleHello(frameHeader(MessageType::Hello, 0x3A7F, BROADCAST_NODE_ID, 1, 1),

@@ -1,9 +1,10 @@
 /**
  * Connection graph (es: grafo de conexiones): the nodes of the network and the links between
  * neighbors, with how each end hears the other, as the panel assembles them from the HELLO,
- * RELAYED_HELLO and `neighbor` events of every connected node. Only the panel holds it; each node
- * knows only its own neighbors. The update feature reads the versions it announces
- * (update/activation.ts).
+ * `neighbor` and `status_reply` events of every connected node. A HELLO tells the versions of a
+ * neighbor and how the connected node hears it; a status reply tells the rest of the state of a
+ * node and how it hears its own neighbors. Only the panel holds the graph; each node knows only its
+ * own neighbors. The update feature reads the versions it announces (update/activation.ts).
  */
 import type { BoardModel, NodeIdentifier } from "$lib/console/console-event.ts";
 import type { VmFault } from "$lib/vm/virtual-machine.ts";
@@ -13,17 +14,25 @@ import type { NodeState } from "./node-state.ts";
 
 /**
  * Where the panel learned the versions of a node: its own console, a HELLO or `neighbor` event
- * heard by a connected node, a RELAYED_HELLO that another node relayed to a connected node, or only
- * the neighbor list of another node's HELLO, which carries no versions.
+ * heard by a connected node, a status reply to a request of a connected node, or only the neighbor
+ * list of another node, which carries no versions.
  */
-export type GraphNodeSource = "console" | "neighbor" | "relayed" | "neighbor_list";
+export type GraphNodeSource = "console" | "neighbor" | "status" | "neighbor_list";
 
 export const GRAPH_NODE_SOURCE_LABELS: { readonly [Source in GraphNodeSource]: string } = {
   console: "consola",
   neighbor: "HELLO de un vecino",
-  relayed: "HELLO retransmitido",
+  status: "respuesta de estado",
   neighbor_list: "lista de vecinos de otro nodo",
 };
+
+/** The way a status reply came back to a connected node. */
+export interface GraphRoute {
+  /** The connected node that asked. */
+  readonly from: NodeIdentifier;
+  /** The nodes between `from` and the node that answered, in order from `from`. */
+  readonly relays: readonly NodeIdentifier[];
+}
 
 export interface GraphNode {
   readonly id: NodeIdentifier;
@@ -35,15 +44,22 @@ export interface GraphNode {
   readonly activeVersion: number | null;
   /** Null when unknown. */
   readonly availableVersion: number | null;
+  /**
+   * True when the panel knows the state of the VM of the node: from its console or from a status
+   * reply. A HELLO does not carry it.
+   */
+  readonly vmStateKnown: boolean;
   /** Last VM fault since the activation; null when there was none or it is unknown. */
   readonly vmFault: VmFault | null;
   /** Null when unknown. */
   readonly vmFailing: boolean | null;
   /** Host time of the freshest information about the node; null for a connected node. */
   readonly lastHeardHostTime: number | null;
+  /** The route of the status reply that told its versions; null for any other source. */
+  readonly route: GraphRoute | null;
 }
 
-/** How one end of a link hears the other, from its neighbor table or its HELLO. */
+/** How one end of a link hears the other, from its neighbor table or its status reply. */
 export interface LinkQuality {
   readonly rssi: number;
   readonly snr: number;
@@ -96,17 +112,18 @@ interface NodeAccumulator {
   source: GraphNodeSource;
   activeVersion: number | null;
   availableVersion: number | null;
+  vmStateKnown: boolean;
   vmFault: VmFault | null;
   vmFailing: boolean | null;
   lastHeardHostTime: number | null;
+  route: GraphRoute | null;
 }
 
-const SOURCE_RANK: { readonly [Source in GraphNodeSource]: number } = {
-  neighbor_list: 0,
-  relayed: 1,
-  neighbor: 2,
-  console: 3,
-};
+/** The last status reply of a node, with the connected node that received it. */
+interface ReceivedReply {
+  readonly record: RemoteNodeRecord;
+  readonly requester: NodeIdentifier;
+}
 
 function linkKey(first: NodeIdentifier, second: NodeIdentifier): string {
   return `${first}:${second}`;
@@ -126,61 +143,39 @@ function recordHearing(
   }
 }
 
-function mergeNeighbor(
-  nodes: Map<NodeIdentifier, NodeAccumulator>,
-  neighbor: NeighborRecord,
-): void {
-  const previous = nodes.get(neighbor.id);
-  if (previous !== undefined && SOURCE_RANK[previous.source] > SOURCE_RANK.neighbor) {
-    previous.model ??= neighbor.model;
-    return;
-  }
-  if (
-    previous !== undefined &&
-    previous.source === "neighbor" &&
-    (previous.lastHeardHostTime ?? 0) > neighbor.lastHeardHostTime
-  ) {
-    return;
-  }
-  nodes.set(neighbor.id, {
-    model: neighbor.model,
+/**
+ * A node that some connected node hears or that answered a status request, from the freshest
+ * neighbor record and the freshest status reply of it. Its versions are those of its HELLO when a
+ * connected node heard one, because a node sends a HELLO as soon as a version changes; otherwise
+ * those of its reply. The model and the state of its VM come only with a reply.
+ */
+function describeHeardNode(
+  neighbor: NeighborRecord | undefined,
+  reply: ReceivedReply | undefined,
+): NodeAccumulator {
+  const remote = reply?.record;
+  const announcedByHello = neighbor !== undefined && neighbor.version !== null;
+  const source: GraphNodeSource = announcedByHello || remote === undefined ? "neighbor" : "status";
+  return {
+    model: remote?.model ?? null,
     connected: false,
-    source: "neighbor",
-    activeVersion: neighbor.version,
-    availableVersion: neighbor.availableVersion,
-    vmFault: neighbor.vmFault,
-    vmFailing: neighbor.vmFailing,
-    lastHeardHostTime: neighbor.lastHeardHostTime,
-  });
-}
-
-/** A node heard through a RELAYED_HELLO, unless a direct source or a fresher copy tells more. */
-function mergeRemoteNode(
-  nodes: Map<NodeIdentifier, NodeAccumulator>,
-  remote: RemoteNodeRecord,
-): void {
-  const previous = nodes.get(remote.id);
-  if (previous !== undefined && SOURCE_RANK[previous.source] > SOURCE_RANK.relayed) {
-    previous.model ??= remote.model;
-    return;
-  }
-  if (
-    previous !== undefined &&
-    previous.source === "relayed" &&
-    (previous.lastHeardHostTime ?? 0) > remote.lastHeardHostTime
-  ) {
-    return;
-  }
-  nodes.set(remote.id, {
-    model: remote.model,
-    connected: false,
-    source: "relayed",
-    activeVersion: remote.version,
-    availableVersion: remote.availableVersion,
-    vmFault: remote.vmFault,
-    vmFailing: remote.vmFailing,
-    lastHeardHostTime: remote.lastHeardHostTime,
-  });
+    source,
+    activeVersion: announcedByHello ? neighbor.version : (remote?.version ?? null),
+    availableVersion: announcedByHello
+      ? neighbor.availableVersion
+      : (remote?.availableVersion ?? null),
+    vmStateKnown: remote !== undefined,
+    vmFault: remote?.vmFault ?? null,
+    vmFailing: remote?.vmFailing ?? null,
+    lastHeardHostTime: Math.max(
+      neighbor?.lastHeardHostTime ?? Number.NEGATIVE_INFINITY,
+      remote?.lastHeardHostTime ?? Number.NEGATIVE_INFINITY,
+    ),
+    route:
+      source === "status" && reply !== undefined
+        ? { from: reply.requester, relays: reply.record.route }
+        : null,
+  };
 }
 
 function addListedNode(nodes: Map<NodeIdentifier, NodeAccumulator>, id: NodeIdentifier): void {
@@ -191,9 +186,11 @@ function addListedNode(nodes: Map<NodeIdentifier, NodeAccumulator>, id: NodeIden
       source: "neighbor_list",
       activeVersion: null,
       availableVersion: null,
+      vmStateKnown: false,
       vmFault: null,
       vmFailing: null,
       lastHeardHostTime: null,
+      route: null,
     });
   }
 }
@@ -201,8 +198,8 @@ function addListedNode(nodes: Map<NodeIdentifier, NodeAccumulator>, id: NodeIden
 /**
  * Builds the graph from the states of the connected nodes at host time `now`. Neighbors that the
  * node would have dropped from its table (NEIGHBOR_EXPIRY_MILLISECONDS without packets), and remote
- * nodes without a RELAYED_HELLO for as long, are left out, with the links and the nodes they alone
- * brought in.
+ * nodes without a status reply for REMOTE_NODE_EXPIRY_MILLISECONDS, are left out, with the links
+ * and the nodes they alone brought in.
  */
 export function buildConnectionGraph(
   connectedStates: readonly NodeState[],
@@ -213,62 +210,74 @@ export function buildConnectionGraph(
   const identified = connectedStates.filter(
     (state): state is NodeState & { identifier: NodeIdentifier } => state.identifier !== null,
   );
-  for (const state of identified) {
-    nodes.set(state.identifier, {
-      model: state.model,
-      connected: true,
-      source: "console",
-      activeVersion: state.activeVersion,
-      availableVersion: state.availableVersion,
-      vmFault: state.faultSinceActivation,
-      // The node does not report on its console whether it faulted since its last HELLO.
-      vmFailing: null,
-      lastHeardHostTime: null,
-    });
-  }
+  const connected = new Set(identified.map((state) => state.identifier));
+  const heard = new Map<NodeIdentifier, NeighborRecord>();
+  const replies = new Map<NodeIdentifier, ReceivedReply>();
   for (const state of identified) {
     for (const neighbor of state.neighbors) {
       if (isNeighborExpired(neighbor, now) || neighbor.id === state.identifier) {
         continue;
       }
-      mergeNeighbor(nodes, neighbor);
       recordHearing(hearings, state.identifier, neighbor.id, {
         rssi: neighbor.rssi,
         snr: neighbor.snr,
         hostTime: neighbor.lastHeardHostTime,
       });
-      for (const report of neighbor.reportedNeighbors ?? []) {
-        if (report.id === neighbor.id) {
-          continue;
-        }
-        addListedNode(nodes, report.id);
-        recordHearing(hearings, neighbor.id, report.id, {
-          rssi: report.rssi,
-          snr: report.snr,
-          hostTime: neighbor.lastHeardHostTime,
-        });
+      // A record with versions is kept over one without them; between two alike, the fresher.
+      const previous = heard.get(neighbor.id);
+      const tellsMore = (previous?.version ?? null) === null && neighbor.version !== null;
+      const tellsLess = (previous?.version ?? null) !== null && neighbor.version === null;
+      if (
+        previous === undefined ||
+        tellsMore ||
+        (!tellsLess && previous.lastHeardHostTime <= neighbor.lastHeardHostTime)
+      ) {
+        heard.set(neighbor.id, neighbor);
       }
     }
-  }
-  // The remote nodes go after every neighbor, so that a node heard directly by some connected node
-  // keeps the source that tells its link quality.
-  for (const state of identified) {
     for (const remote of state.remoteNodes) {
       if (isRemoteNodeExpired(remote, now) || remote.id === state.identifier) {
         continue;
       }
-      mergeRemoteNode(nodes, remote);
-      for (const report of remote.reportedNeighbors) {
-        if (report.id === remote.id) {
-          continue;
-        }
-        addListedNode(nodes, report.id);
-        recordHearing(hearings, remote.id, report.id, {
-          rssi: report.rssi,
-          snr: report.snr,
-          hostTime: remote.lastHeardHostTime,
-        });
+      const previous = replies.get(remote.id);
+      if (previous === undefined || previous.record.lastHeardHostTime <= remote.lastHeardHostTime) {
+        replies.set(remote.id, { record: remote, requester: state.identifier });
       }
+    }
+  }
+  for (const state of identified) {
+    nodes.set(state.identifier, {
+      // A node that has not told its model yet may have told it to another connected node.
+      model: state.model ?? replies.get(state.identifier)?.record.model ?? null,
+      connected: true,
+      source: "console",
+      activeVersion: state.activeVersion,
+      availableVersion: state.availableVersion,
+      vmStateKnown: true,
+      vmFault: state.faultSinceActivation,
+      // The node does not report on its console whether it faulted since its last HELLO.
+      vmFailing: null,
+      lastHeardHostTime: null,
+      route: null,
+    });
+  }
+  for (const id of new Set([...heard.keys(), ...replies.keys()])) {
+    if (!connected.has(id)) {
+      nodes.set(id, describeHeardNode(heard.get(id), replies.get(id)));
+    }
+  }
+  // How every node other than the connected ones hears its neighbors comes with its status reply.
+  for (const { record } of replies.values()) {
+    for (const report of record.reportedNeighbors) {
+      if (report.id === record.id) {
+        continue;
+      }
+      addListedNode(nodes, report.id);
+      recordHearing(hearings, record.id, report.id, {
+        rssi: report.rssi,
+        snr: report.snr,
+        hostTime: record.lastHeardHostTime,
+      });
     }
   }
   const links = new Map<string, GraphLink>();

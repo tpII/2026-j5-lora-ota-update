@@ -63,7 +63,7 @@ A node whose HELLO messages this node receives directly.
 _Avoid_: peer
 
 **Hello** (es: *HELLO* or *mensaje de presencia*):
-The message each node broadcasts periodically with its identity, its state and how it hears each neighbor.
+The message each node broadcasts periodically with its active version and its available version. Its neighbors learn of its presence from it; the rest of its state travels in a status reply.
 _Avoid_: beacon, heartbeat
 
 **Epoch** (es: *época*):
@@ -71,12 +71,20 @@ A per-node counter, kept across reboots, that increases at every boot and whenev
 _Avoid_: boot count, generation
 
 **Connection graph** (es: *grafo de conexiones*):
-The nodes of the network and the links between neighbors, with how each end hears the other, as the control panel assembles them from HELLO messages. Only the control panel holds it; each node knows only its own neighbors.
+The nodes of the network and the links between neighbors, with how each end hears the other, as the control panel assembles them from HELLO messages and status replies. Only the control panel holds it; each node knows only its own neighbors.
 _Avoid_: topology, network map, routing table
 
 **Relay** (es: *retransmisión*):
-The broadcast, by a node, of a packet that another node originated, so that it reaches nodes beyond the range of its source. It belongs to the mesh, and only HELLO messages are relayed: each node broadcasts every new HELLO it hears once, as a RELAYED_HELLO.
+The sending, by a node, of a message that another node originated, so that it reaches nodes beyond the range of its source. It belongs to the mesh, and only status requests and status replies are relayed, each time in a new packet of the node that relays it.
 _Avoid_: forward, rebroadcast; using it for sending again one's own packets
+
+**Status request** (es: *pedido de estado*):
+The message with which a node asks the other nodes for their state, when the control panel orders it: every node of the network or one node. Each node answers with a status reply (es: *respuesta de estado*), which carries its board model, its versions, the state of its VM, its count of transmitted packets and how it hears each neighbor.
+_Avoid_: ping, poll, query, survey
+
+**Route** (es: *ruta*):
+The ordered list of the nodes that relay a status request, from the node that asks to the node that answers. It travels inside the request and its reply, which follows it backwards; no node stores it.
+_Avoid_: path, chain, routing table
 
 **Operator** (es: *operador*):
 The person who loads programs from a computer. The only trusted source: only the operator's private key signs valid images.

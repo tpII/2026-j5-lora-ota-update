@@ -66,25 +66,26 @@ describe("computeUpdateMetrics with both consoles", () => {
     ]);
   });
 
-  it("measures M2 from the HELLO counters", () => {
+  it("measures M2 from the counters of status, which a HELLO does not carry", () => {
     const { efficiency } = metrics;
+    // The operator consulted both nodes before the load and after the activation.
     expect(efficiency.nodes).toEqual([
       {
         id: "3A7F",
-        startCount: 9,
-        startHostTime: S + 46_000,
+        startCount: 10,
+        startHostTime: S + 46_999,
         startsAfterLoad: false,
-        endCount: 17,
-        endHostTime: S + 70_041,
+        endCount: 18,
+        endHostTime: S + 81_000,
         transmitted: 8,
       },
       {
         id: "5C21",
-        startCount: 8,
-        startHostTime: S + 44_000,
+        startCount: 9,
+        startHostTime: S + 47_000,
         startsAfterLoad: false,
-        endCount: 16,
-        endHostTime: S + 70_021,
+        endCount: 17,
+        endHostTime: S + 71_000,
         transmitted: 8,
       },
     ]);
@@ -186,31 +187,18 @@ describe("computeUpdateMetrics edge cases", () => {
     return { node, hostTime, event: value };
   }
 
-  function hello(
-    src: string,
-    t: number,
-    version: number,
-    available: number,
-    tx: number,
-    epoch = 1,
-    neighbors: readonly string[] = [],
-  ): ConsoleEvent {
+  function hello(src: string, t: number, version: number, available: number): ConsoleEvent {
     return {
       t,
       ev: "hello",
       src,
-      epoch,
-      seq: tx,
-      model: "V2",
+      epoch: 1,
+      seq: 1,
       version,
       available,
-      vm_fault: null,
-      vm_failing: false,
-      tx,
       rssi: -50,
       snr: 8,
       ferr: 0,
-      neighbors: neighbors.map((id) => ({ id, rssi: -50, snr: 8 })),
     };
   }
 
@@ -219,30 +207,16 @@ describe("computeUpdateMetrics edge cases", () => {
     t: number,
     version: number,
     available: number,
-    tx: number,
     age: number,
   ): ConsoleEvent {
-    return {
-      t,
-      ev: "neighbor",
-      id,
-      model: "V2",
-      version,
-      available,
-      vm_fault: null,
-      vm_failing: false,
-      tx,
-      rssi: -50,
-      snr: 8,
-      age,
-    };
+    return { t, ev: "neighbor", id, version, available, rssi: -50, snr: 8, age };
   }
 
   function status(id: string, t: number, tx: number, epoch = 1): ConsoleEvent {
     return { t, ev: "status", id, model: "V2", epoch, tx, rx: 0, dropped: 0, heap: 200000 };
   }
 
-  it("adds the packets of a node that rebooted during the update", () => {
+  it("adds the packets of a connected node that rebooted during the update", () => {
     const metrics = computeUpdateMetrics({
       version: 9,
       loadHostTime: 1000,
@@ -250,11 +224,11 @@ describe("computeUpdateMetrics edge cases", () => {
       fragmentCount: 5,
       nodes: ["0001", "0002"],
       events: [
-        event("0001", 500, hello("0002", 500, 0, 0, 40)),
-        event("0001", 2000, hello("0002", 2000, 0, 0, 45)),
+        event("0002", 500, status("0002", 500, 40)),
+        event("0002", 2000, status("0002", 2000, 45)),
         // 0002 reboots: its epoch grows and its counter starts again.
-        event("0001", 3000, hello("0002", 3000, 0, 0, 3, 2)),
-        event("0001", 4000, hello("0002", 4000, 9, 9, 10, 2)),
+        event("0002", 3000, status("0002", 3000, 3, 2)),
+        event("0002", 4000, status("0002", 4000, 10, 2)),
       ],
     });
     expect(metrics.efficiency.nodes.find((node) => node.id === "0002")).toMatchObject({
@@ -264,7 +238,7 @@ describe("computeUpdateMetrics edge cases", () => {
     });
   });
 
-  it("ignores a stale neighbor counter that arrives after a fresher status", () => {
+  it("takes no counter from a HELLO or from a neighbor entry, which carry none", () => {
     const metrics = computeUpdateMetrics({
       version: 9,
       loadHostTime: 1000,
@@ -272,39 +246,27 @@ describe("computeUpdateMetrics edge cases", () => {
       fragmentCount: 5,
       nodes: ["000A", "000C"],
       events: [
-        event("000C", 500, hello("000A", 500, 0, 0, 100)),
-        event("000C", 900, hello("000A", 900, 0, 0, 160)),
-        event("000A", 2000, status("000A", 2000, 200)),
-        // The table of 000C still holds the counter of the HELLO at 900.
-        event("000C", 2010, neighbor("000A", 2010, 0, 0, 160, 1110)),
-        event("000C", 3000, hello("000A", 3000, 9, 9, 210)),
+        event("000C", 500, hello("000A", 500, 0, 0)),
+        event("000C", 900, status("000C", 900, 30)),
+        event("000C", 2010, neighbor("000A", 2010, 0, 0, 1110)),
+        event("000C", 3000, hello("000A", 3000, 9, 9)),
+        event("000C", 3100, status("000C", 3100, 42)),
       ],
     });
-    expect(metrics.efficiency.nodes.find((node) => node.id === "000A")).toMatchObject({
-      startCount: 160,
-      endCount: 210,
-      transmitted: 50,
-    });
-  });
-
-  it("ignores an older HELLO counter that a second console reports", () => {
-    const metrics = computeUpdateMetrics({
-      version: 9,
-      loadHostTime: 1000,
-      activateHostTime: null,
-      fragmentCount: 5,
-      nodes: ["000A", "000B", "000C"],
-      events: [
-        event("000B", 900, hello("000A", 900, 0, 0, 100)),
-        event("000B", 2000, hello("000A", 2000, 0, 0, 140)),
-        // 000C missed the HELLO at 2000 and reports the one before it.
-        event("000C", 2100, neighbor("000A", 2100, 0, 0, 100, 1200)),
-        event("000B", 3000, hello("000A", 3000, 9, 9, 150)),
-      ],
-    });
-    expect(metrics.efficiency.nodes.find((node) => node.id === "000A")).toMatchObject({
-      transmitted: 50,
-    });
+    expect(metrics.efficiency.nodes).toEqual([
+      {
+        id: "000A",
+        startCount: null,
+        startHostTime: null,
+        startsAfterLoad: true,
+        endCount: null,
+        endHostTime: null,
+        transmitted: null,
+      },
+      expect.objectContaining({ id: "000C", startCount: 30, endCount: 42, transmitted: 12 }),
+    ]);
+    // Without the counter of every node there is no total.
+    expect(metrics.efficiency.transmitted).toBeNull();
   });
 
   it("does not let a stale neighbor entry undo a fresher activation", () => {
@@ -314,12 +276,12 @@ describe("computeUpdateMetrics edge cases", () => {
       activateHostTime: 2000,
       nodes: ["000A", "000C"],
       events: [
-        event("000C", 1500, hello("000A", 1500, 0, 9, 10)),
-        event("000C", 1500, hello("000C", 1500, 0, 9, 10)),
-        event("000C", 2100, hello("000A", 2100, 9, 9, 12)),
+        event("000C", 1500, hello("000A", 1500, 0, 9)),
+        event("000C", 1500, hello("000C", 1500, 0, 9)),
+        event("000C", 2100, hello("000A", 2100, 9, 9)),
         // The entry dates from the HELLO at 1500, before the activation.
-        event("000C", 2200, neighbor("000A", 2200, 0, 9, 10, 700)),
-        event("000C", 2300, hello("000C", 2300, 9, 9, 12)),
+        event("000C", 2200, neighbor("000A", 2200, 0, 9, 700)),
+        event("000C", 2300, hello("000C", 2300, 9, 9)),
       ],
     });
     expect(metrics.convergence.total.endHostTime).toBe(2300);
@@ -327,14 +289,14 @@ describe("computeUpdateMetrics edge cases", () => {
 
   it("keeps a finished update closed when a node appears afterwards", () => {
     const events = [
-      event("000A", 1000, hello("000B", 1000, 0, 0, 1, 1, ["000A"])),
-      event("000B", 1100, hello("000A", 1100, 0, 9, 2, 1, ["000B"])),
-      event("000A", 1500, hello("000B", 1500, 0, 9, 3, 1, ["000A"])),
-      event("000B", 2000, hello("000A", 2000, 9, 9, 4, 1, ["000B"])),
-      event("000A", 2100, hello("000B", 2100, 9, 9, 5, 1, ["000A"])),
+      event("000A", 1000, hello("000B", 1000, 0, 0)),
+      event("000B", 1100, hello("000A", 1100, 0, 9)),
+      event("000A", 1500, hello("000B", 1500, 0, 9)),
+      event("000B", 2000, hello("000A", 2000, 9, 9)),
+      event("000A", 2100, hello("000B", 2100, 9, 9)),
       // 000D shows up later and only ever receives version 10.
-      event("000A", 9000, hello("000B", 9000, 9, 9, 6, 1, ["000A", "000D"])),
-      event("000B", 9100, hello("000D", 9100, 0, 10, 1, 1, ["000B"])),
+      event("000A", 9000, hello("000B", 9000, 9, 9)),
+      event("000B", 9100, hello("000D", 9100, 0, 10)),
     ];
     const metrics = computeUpdateMetrics({
       version: 9,
@@ -357,12 +319,12 @@ describe("computeUpdateMetrics edge cases", () => {
       activateHostTime: null,
       endHostTime: 100_000,
       events: [
-        event("000A", 1000, hello("000E", 1000, 0, 0, 1, 1, ["000A"])),
-        event("000A", 1100, hello("000B", 1100, 0, 9, 1, 1, ["000A"])),
-        event("000B", 1200, hello("000A", 1200, 0, 9, 1, 1, ["000B"])),
-        event("000B", 80_000, hello("000A", 80_000, 9, 9, 2, 1, ["000B"])),
-        event("000A", 80_100, hello("000B", 80_100, 9, 9, 2, 1, ["000A"])),
-        event("000A", 100_000, hello("000B", 100_000, 0, 10, 3, 1, ["000A"])),
+        event("000A", 1000, hello("000E", 1000, 0, 0)),
+        event("000A", 1100, hello("000B", 1100, 0, 9)),
+        event("000B", 1200, hello("000A", 1200, 0, 9)),
+        event("000B", 80_000, hello("000A", 80_000, 9, 9)),
+        event("000A", 80_100, hello("000B", 80_100, 9, 9)),
+        event("000A", 100_000, hello("000B", 100_000, 0, 10)),
       ],
     });
     // 000E was last heard more than the neighbor expiry before the convergence.
@@ -371,6 +333,90 @@ describe("computeUpdateMetrics edge cases", () => {
     expect(metrics.convergence.nodes.find((node) => node.id === "000B")?.activeHostTime).toBe(
       80_100,
     );
+  });
+
+  function statusReply(
+    src: string,
+    t: number,
+    version: number,
+    available: number,
+    tx: number,
+    route: readonly string[],
+    neighbors: readonly string[] = [],
+  ): ConsoleEvent {
+    return {
+      t,
+      ev: "status_reply",
+      src,
+      n: 1,
+      route: [...route],
+      rtt: null,
+      model: "V2",
+      version,
+      available,
+      vm_fault: null,
+      vm_failing: false,
+      tx,
+      neighbors: neighbors.map((id) => ({ id, rssi: -50, snr: 8 })),
+    };
+  }
+
+  it("waits for the nodes that only answer status requests, and counts their packets", () => {
+    const metrics = computeUpdateMetrics({
+      version: 9,
+      loadHostTime: 1000,
+      activateHostTime: null,
+      fragmentCount: 5,
+      events: [
+        event("000A", 500, status("000A", 500, 10)),
+        event("000A", 600, hello("000B", 600, 0, 0)),
+        event("000A", 700, statusReply("000C", 700, 0, 0, 30, ["000B"], ["000B"])),
+        event("000A", 1100, status("000A", 1100, 16)),
+        event("000A", 1200, hello("000B", 1200, 0, 9)),
+        event("000A", 5000, hello("000B", 5000, 9, 9)),
+        event("000A", 5100, status("000A", 5100, 18)),
+        // 000C answers every 30 s: its last reply is older than the neighbor expiry when the
+        // next one tells that it runs the version.
+        event("000A", 95_000, hello("000B", 95_000, 9, 9)),
+        event("000A", 95_100, status("000A", 95_100, 25)),
+        event("000A", 95_200, statusReply("000C", 95_200, 9, 9, 41, ["000B"], ["000B"])),
+      ],
+    });
+    expect(metrics.nodes).toEqual(["000A", "000B", "000C"]);
+    // 000A never tells its versions here, so the update stays open for it alone.
+    expect(metrics.convergence.total.pendingNodes).toEqual(["000A"]);
+    expect(metrics.convergence.nodes.find((node) => node.id === "000C")).toEqual({
+      id: "000C",
+      availableHostTime: 95_200,
+      activeHostTime: 95_200,
+    });
+    expect(metrics.efficiency.nodes.find((node) => node.id === "000C")).toMatchObject({
+      startCount: 30,
+      endCount: 41,
+      transmitted: 11,
+    });
+  });
+
+  it("takes a lower counter in a status reply as a reboot of the node", () => {
+    const metrics = computeUpdateMetrics({
+      version: 9,
+      loadHostTime: 1000,
+      activateHostTime: null,
+      fragmentCount: 5,
+      nodes: ["000A", "000C"],
+      events: [
+        event("000A", 500, statusReply("000C", 500, 0, 0, 40, ["000B"])),
+        event("000A", 2000, statusReply("000C", 2000, 0, 0, 45, ["000B"])),
+        // 000C reboots: a status reply carries no epoch, but its counter starts again.
+        event("000A", 3000, statusReply("000C", 3000, 0, 0, 3, ["000B"])),
+        event("000A", 4000, statusReply("000C", 4000, 9, 9, 10, ["000B"])),
+      ],
+    });
+    expect(metrics.efficiency.nodes.find((node) => node.id === "000C")).toMatchObject({
+      startCount: 40,
+      endCount: 10,
+      transmitted: 15,
+    });
   });
 
   it("counts no loss for a receiver whose image needed no report", () => {

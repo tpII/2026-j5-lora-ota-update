@@ -10,12 +10,25 @@ double roundToDecimals(double value, int decimals) {
   return round(value * scale) / scale;
 }
 
-void setNodeId(JsonObject object, const char *key, uint16_t id) {
-  char text[NODE_ID_HEXADECIMAL_DIGITS + 1];
-  snprintf(text, sizeof(text), "%0*X", static_cast<int>(NODE_ID_HEXADECIMAL_DIGITS),
+static constexpr size_t NODE_ID_TEXT_CAPACITY = NODE_ID_HEXADECIMAL_DIGITS + 1;
+
+static void writeNodeId(char *text, uint16_t id) {
+  snprintf(text, NODE_ID_TEXT_CAPACITY, "%0*X", static_cast<int>(NODE_ID_HEXADECIMAL_DIGITS),
            static_cast<unsigned>(id));
+}
+
+void setNodeId(JsonObject object, const char *key, uint16_t id) {
+  char text[NODE_ID_TEXT_CAPACITY];
+  writeNodeId(text, id);
   // Assigning through the object creates the member; ArduinoJson copies the text.
   object[key] = text;
+}
+
+void addNodeId(JsonArray array, uint16_t id) {
+  char text[NODE_ID_TEXT_CAPACITY];
+  writeNodeId(text, id);
+  // ArduinoJson copies the text of a character array.
+  array.add(text);
 }
 
 void setOptionalNodeId(JsonObject object, const char *key, uint16_t id) {

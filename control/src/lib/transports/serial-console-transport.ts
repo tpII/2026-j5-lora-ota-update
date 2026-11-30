@@ -77,6 +77,14 @@ export class SerialConsoleTransport implements ConsoleTransport {
     } catch {
       // Some adapters do not support the control signals; the console works without them.
     }
+    try {
+      // On Linux the port returns to the node what it receives until the browser configures it,
+      // and a node on native USB has its first events waiting to be read. The node ignores that
+      // text, but without this empty line the first command would be joined to the end of it.
+      await this.writeLine("");
+    } catch {
+      // A port that cannot be written fails with the first command.
+    }
     this.#readLoop = this.#readContinuously();
   }
 

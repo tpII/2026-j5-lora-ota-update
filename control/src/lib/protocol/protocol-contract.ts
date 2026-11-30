@@ -14,10 +14,11 @@ export const CONSOLE_EVENTS = [
   "neighbor",
   "tx",
   "hello",
-  "relayed_hello",
   "echo_served",
   "echo",
   "echo_lost",
+  "status_reply",
+  "status_lost",
   "run_start",
   "run_done",
   "test_rx",
@@ -51,7 +52,7 @@ export const IMAGE_ARRIVALS = ["console", "radio"] as const;
 export const BURST_CAUSES = ["load", "complete", "hello", "report"] as const;
 
 /** Field cause of the activation event. */
-export const ACTIVATION_CAUSES = ["console", "hello", "relayed_hello", "neighbor"] as const;
+export const ACTIVATION_CAUSES = ["console", "hello", "neighbor"] as const;
 
 /** Reason of the image_rejected event and first word of the detail of invalid_image. */
 export const IMAGE_REJECTION_REASONS = ["format", "signature", "program"] as const;
@@ -110,7 +111,8 @@ export const MESSAGE_TYPES = [
   "hello",
   "echo_request",
   "echo_reply",
-  "relayed_hello",
+  "status_request",
+  "status_reply",
   "test",
   "fragment",
   "report",
@@ -119,7 +121,7 @@ export const MESSAGE_TYPES = [
 // -------------------------------------------------------------------------------------------------
 // Board models (docs/protocol/radio.md)
 
-/** Field model of the HELLO, with the names of the console events. */
+/** Field model of the state of a node, with the names of the console events. */
 export const BOARD_MODELS = ["V2", "V4.3"] as const;
 
 /** The pins that PINM, PINR and PINW name, from 0, the same number on every board model. */
@@ -172,17 +174,49 @@ export const LOW_NOISE_AMPLIFIER_BOARD_MODELS = ["V4.3"] as const;
 // -------------------------------------------------------------------------------------------------
 // HELLO body (docs/protocol/frame.md)
 
-export const HELLO_FIXED_SIZE = 15;
-export const HELLO_NEIGHBOR_SIZE = 4;
+/** The versions that the network needs without a control panel, and nothing else. */
+export const HELLO_SIZE = 8;
 
-/** Neighbors that a HELLO lists at most. */
+// -------------------------------------------------------------------------------------------------
+// State of a node in a STATUS_REPLY (docs/protocol/frame.md)
+
+export const NODE_STATE_FIXED_SIZE = 15;
+export const NODE_STATE_NEIGHBOR_SIZE = 4;
+
+/** Neighbors that a node keeps and that its state lists at most. */
 export const MAXIMUM_NEIGHBORS = 16;
 
+// -------------------------------------------------------------------------------------------------
+// STATUS_REQUEST and STATUS_REPLY bodies (docs/protocol/frame.md and ADR 0016)
+
 /**
- * A node relays a new HELLO after a random wait of up to this many times on air of the longest
- * RELAYED_HELLO with its radio settings.
+ * Fields that open both bodies; the route follows them and, in a reply, the state of the node after
+ * the route.
  */
-export const RELAY_DELAY_TIMES_ON_AIR = 4;
+export const STATUS_FIXED_SIZE = 7;
+
+export const STATUS_ROUTE_ENTRY_SIZE = 2;
+
+/** Nodes that a route lists at most: those between the requester and the node. */
+export const MAXIMUM_ROUTE_LENGTH = 8;
+
+/**
+ * A node relays a broadcast request after a random wait of up to this many times on air of the
+ * longest STATUS_REQUEST with its radio settings.
+ */
+export const STATUS_RELAY_DELAY_TIMES_ON_AIR = 4;
+
+/**
+ * A node answers a broadcast request after a random wait of up to this many times on air of its
+ * reply for each node that may answer at the same time: itself and each of its neighbors.
+ */
+export const STATUS_REPLY_DELAY_TIMES_ON_AIR = 8;
+
+/**
+ * Broadcast requests that a node remembers, by requester and number, to relay and answer each of
+ * them once; a new one replaces the oldest.
+ */
+export const STATUS_REMEMBERED_REQUESTS = 8;
 
 // -------------------------------------------------------------------------------------------------
 // ECHO_REQUEST and ECHO_REPLY bodies (docs/protocol/frame.md)
@@ -372,8 +406,9 @@ export const INSTRUCTION_ENCODINGS = [
 
 /**
  * Fault that stops the program, with the names of the vm_fault event. The code travels in the byte
- * vm of the HELLO; None is code 0 and never appears on the console, which writes null instead. A
- * valid program can raise only these: what validateProgram() rejects is a ProgramDefectReason.
+ * vm of the state of a node; None is code 0 and never appears on the console, which writes null
+ * instead. A valid program can raise only these: what validateProgram() rejects is a
+ * ProgramDefectReason.
  */
 export const VM_FAULTS = [
   "division_by_zero",
@@ -571,6 +606,20 @@ export const CONSOLE_COMMANDS = [
         maximumArguments: 2,
         preconditions: ["rejectedDuringRun", "rejectedDuringEcho", "needsRadio"],
         action: "requestEcho",
+      },
+    ],
+  },
+  {
+    name: "status_request",
+    usage: "status_request [<id> [<via> ...]]",
+    lineCapacity: 200,
+    forms: [
+      {
+        selector: null,
+        minimumArguments: 0,
+        maximumArguments: 9,
+        preconditions: ["rejectedDuringRun", "rejectedDuringEcho", "needsRadio"],
+        action: "requestStatus",
       },
     ],
   },

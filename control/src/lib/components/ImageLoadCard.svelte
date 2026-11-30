@@ -171,7 +171,7 @@
           : `Firmar y cargar en ${target.state.identifier}`}
     </button>
     {#if session.key === null}
-      <span class="panel-hint">Falta cargar o generar la clave del operador.</span>
+      <span class="panel-hint">Falta cargar la clave del operador o usar el par por defecto.</span>
     {:else if !connected}
       <span class="panel-hint">Falta elegir arriba un nodo conectado e identificado.</span>
     {:else if !assembly.valid}

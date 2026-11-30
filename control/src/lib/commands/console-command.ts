@@ -29,6 +29,7 @@ import {
   MAXIMUM_PREAMBLE_LENGTH,
   MAXIMUM_PRESENCE_HOLD_SECONDS,
   MAXIMUM_REGISTER_VALUE,
+  MAXIMUM_ROUTE_LENGTH,
   MAXIMUM_RUN_COUNT,
   MAXIMUM_RUN_INTERVAL_MILLISECONDS,
   MAXIMUM_SPREADING_FACTOR,
@@ -74,6 +75,8 @@ export const HELP_COMMAND = bareCommandLineOf("listCommands");
 export const STATUS_COMMAND = bareCommandLineOf("reportStatus");
 export const RADIO_QUERY_COMMAND = bareCommandLineOf("reportRadio");
 export const RADIO_RESET_COMMAND = bareCommandLineOf("resetRadio");
+/** Asks every node of the network beyond the neighbors for its state. */
+export const STATUS_REQUEST_COMMAND = bareCommandLineOf("requestStatus");
 export const RUN_STOP_COMMAND = bareCommandLineOf("stopRun");
 export const RESEND_COMMAND = bareCommandLineOf("resendLastFrame");
 export const PRESENCE_ON_COMMAND = bareCommandLineOf("releasePresence");
@@ -254,6 +257,52 @@ export function buildEchoCommand(destination: string, size?: number): CommandRes
     return reject(problems);
   }
   return accept(size === undefined ? `echo ${identifier}` : `echo ${identifier} ${size}`);
+}
+
+function isOtherNodeIdentifier(identifier: string): boolean {
+  return (
+    nodeIdentifierSchema.safeParse(identifier).success &&
+    identifier !== NO_NODE_IDENTIFIER &&
+    identifier !== BROADCAST_IDENTIFIER
+  );
+}
+
+/**
+ * `status_request <id> [<via> ...]`: asks node `destination` for its state through the nodes of
+ * `route`, in order from the node that takes the command; an empty route reaches a neighbor.
+ */
+export function buildStatusRequestCommand(
+  destination: string,
+  route: readonly string[] = [],
+): CommandResult {
+  const problems: CommandProblem[] = [];
+  const identifier = normalizeNodeIdentifier(destination);
+  const relays = route.map(normalizeNodeIdentifier);
+  if (!isOtherNodeIdentifier(identifier)) {
+    problems.push({
+      field: "id",
+      message: `El destino es un identificador de ${NODE_ID_HEXADECIMAL_DIGITS} dígitos hexadecimales, distinto de ${NO_NODE_IDENTIFIER} y ${BROADCAST_IDENTIFIER}.`,
+    });
+  }
+  if (relays.length > MAXIMUM_ROUTE_LENGTH) {
+    problems.push({
+      field: "via",
+      message: `La ruta admite hasta ${MAXIMUM_ROUTE_LENGTH} nodos intermedios.`,
+    });
+  } else if (
+    !relays.every(isOtherNodeIdentifier) ||
+    new Set([identifier, ...relays]).size !== relays.length + 1
+  ) {
+    problems.push({
+      field: "via",
+      message:
+        "La ruta lleva identificadores de nodos intermedios, sin repetir y distintos del destino.",
+    });
+  }
+  if (problems.length > 0) {
+    return reject(problems);
+  }
+  return accept([STATUS_REQUEST_COMMAND, identifier, ...relays].join(" "));
 }
 
 /** `run <count> <size> <interval>`: transmits a test run. */

@@ -3,6 +3,7 @@
   import {
     describeHearing,
     describeLastHeard,
+    describeRoute,
     describeVirtualMachine,
   } from "$lib/node-session/connection-graph-descriptions.ts";
   import { hasActivationPending } from "$lib/update/activation.ts";
@@ -27,7 +28,7 @@
   <h3 class="panel-section-title">Estado de la actualización</h3>
   <p class="panel-hint">
     Un nodo que solo aparece en la lista de vecinos de otro bloquea la activación hasta que un nodo conectado escuche
-    su HELLO. Las imágenes viven solo en la RAM: un nodo que se reinicia vuelve a la versión 0 y recibe de sus
+    su HELLO o reciba su respuesta de estado. Las imágenes viven solo en la RAM: un nodo que se reinicia vuelve a la versión 0 y recibe de sus
     vecinos la imagen disponible.
   </p>
 
@@ -57,7 +58,11 @@
                 {node.id}
               </td>
               <td>{node.model ?? "—"}</td>
-              <td class="text-xs text-muted">{GRAPH_NODE_SOURCE_LABELS[node.source]}</td>
+              <td class="text-xs text-muted">
+                {GRAPH_NODE_SOURCE_LABELS[node.source]}{#if node.route !== null}, <span class="font-mono"
+                    >{describeRoute(node.route)}</span
+                  >{/if}
+              </td>
               <td class="font-mono">{formatImageVersion(node.activeVersion)}</td>
               <td class="font-mono">
                 {formatImageVersion(node.availableVersion)}

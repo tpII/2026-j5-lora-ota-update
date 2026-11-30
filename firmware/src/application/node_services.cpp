@@ -1,5 +1,7 @@
 #include "node_services.h"
 
+#include <esp_random.h>
+
 #include "../messages/message_body.h"
 #include "../radio/time_on_air.h"
 
@@ -14,11 +16,14 @@ bool NodeServices::begin(EventSink &events, uint16_t nodeId, BoardModel model, P
   transmissions.begin(events);
   presence.begin(events, neighbors, transfer, nowMillis);
   echo.begin(events);
+  // A random first number: the other nodes may still remember the requests of before a restart.
+  status.begin(events, neighbors, nodeId, static_cast<uint16_t>(esp_random()));
   runs.begin(events, presence);
   activation.begin(events, transfer, presence, pins, model);
   const bool operatorKeyValid = transfer.begin(events, neighbors, activation, nodeId);
   queue.setRecorder(transmissions);
   queue.setListener(FrameOwner::Echo, echo);
+  queue.setListener(FrameOwner::Status, status);
   queue.setListener(FrameOwner::TestRun, runs);
   queue.setListener(FrameOwner::Transfer, transfer);
   return operatorKeyValid;
@@ -33,19 +38,24 @@ bool NodeServices::isHelloDue(uint32_t nowMillis) const {
 }
 
 AnnouncedState NodeServices::announcedState() const {
-  AnnouncedState announced{};
-  announced.modelKnown = true;
-  announced.model = model_;
-  announced.lastFault = activation.lastFault();
-  announced.vmFailing = activation.hasFaultedSinceReport();
-  announced.version = activation.activeVersion();
-  announced.available = transfer.availableVersion();
-  announced.transmitted = queue.sentCount();
-  return announced;
+  return AnnouncedState{activation.activeVersion(), transfer.availableVersion()};
+}
+
+NodeState NodeServices::nodeState() const {
+  NodeState state{};
+  state.modelKnown = true;
+  state.model = model_;
+  state.lastFault = activation.lastFault();
+  state.vmFailing = activation.hasFaultedSinceReport();
+  state.version = activation.activeVersion();
+  state.available = transfer.availableVersion();
+  state.transmitted = queue.sentCount();
+  return state;
 }
 
 void NodeServices::poll(uint32_t nowMillis) {
   echo.poll(nowMillis);
+  status.poll(nowMillis);
   runs.poll(nowMillis);
   presence.poll(nowMillis);
   activation.poll(nowMillis);
@@ -61,11 +71,11 @@ const QueuedFrame *NodeServices::nextFrame(uint32_t nowMillis, const RadioSettin
     } else if (isHelloDue(nowMillis)) {
       enqueueHello(nowMillis);
     } else if (isSuspended()) {
-      presence.discardRelays();
+      status.discardFrames();
     } else {
       enqueueTransferFrame(nowMillis, settings);
       if (queue.isEmpty()) {
-        enqueueDueRelay(nowMillis);
+        enqueueDueStatusFrame(nowMillis);
       }
     }
   }
@@ -87,6 +97,14 @@ bool NodeServices::requestEcho(uint16_t destination, uint16_t size) {
   return enqueueMessage(FrameOwner::Echo, description, payload, length, false);
 }
 
+bool NodeServices::requestStatus(uint16_t node, const StatusRoute &route,
+                                 const RadioSettings &settings) {
+  FrameDescription description{};
+  uint8_t payload[MAXIMUM_PAYLOAD_SIZE];
+  const size_t length = status.buildRequest(node, route, settings, description, payload);
+  return enqueueMessage(FrameOwner::Status, description, payload, length, false);
+}
+
 bool NodeServices::enqueueMessage(FrameOwner owner, FrameDescription description,
                                   const uint8_t *payload, size_t payloadLength, bool priority) {
   uint8_t frame[MAXIMUM_FRAME_SIZE];
@@ -98,12 +116,7 @@ bool NodeServices::enqueueMessage(FrameOwner owner, FrameDescription description
     header.destination = description.destination;
     sequences_->assignSequence(header.epoch, header.sequence);
     description.sequence = header.sequence;
-    description.source = nodeId_;
     length = encodeFrame(header, payload, payloadLength, frame);
-    if (description.type == MessageType::Hello) {
-      sentHellos_[nextSentHello_] = SentHello{header.epoch, header.sequence, true};
-      nextSentHello_ = (nextSentHello_ + 1) % REMEMBERED_HELLO_COUNT;
-    }
   }
   return queue.enqueue(frame, length, owner, description, priority);
 }
@@ -112,7 +125,7 @@ void NodeServices::enqueueHello(uint32_t nowMillis) {
   FrameDescription description{};
   uint8_t payload[MAXIMUM_PAYLOAD_SIZE];
   const size_t length = presence.buildHello(announcedState(), nowMillis, description, payload);
-  // The failing bit covers the interval up to this HELLO; the next one starts clean.
+  // The failing bit of the state of the node covers the interval since the last HELLO.
   activation.clearFaultReport();
   enqueueMessage(FrameOwner::Presence, description, payload, length, false);
 }
@@ -132,23 +145,16 @@ void NodeServices::enqueueTestFrame() {
   enqueueMessage(FrameOwner::TestRun, description, payload, length, false);
 }
 
-void NodeServices::enqueueDueRelay(uint32_t nowMillis) {
-  RelayCopy copy{};
-  if (transfer.isBurstInProgress(nowMillis) || !presence.takeDueRelay(nowMillis, copy)) {
+void NodeServices::enqueueDueStatusFrame(uint32_t nowMillis) {
+  StatusFrame frame{};
+  if (transfer.isBurstInProgress(nowMillis) || !status.takeDueFrame(nowMillis, frame)) {
     return;
   }
-  // The copy keeps the header of the original, so the duplicate filter of every node that already
-  // has it drops it; only its type tells that it was relayed.
-  const FrameHeader header{static_cast<uint8_t>(MessageType::RelayedHello), copy.source,
-                           BROADCAST_NODE_ID, copy.epoch, copy.sequence};
-  uint8_t frame[MAXIMUM_FRAME_SIZE];
-  const size_t length = encodeFrame(header, copy.body, copy.length, frame);
+  // Every relayed frame is a new frame of this node, with its own sequence.
   FrameDescription description{};
-  description.type = MessageType::RelayedHello;
-  description.destination = BROADCAST_NODE_ID;
-  description.sequence = copy.sequence;
-  description.source = copy.source;
-  queue.enqueue(frame, length, FrameOwner::Presence, description, false);
+  description.type = frame.type;
+  description.destination = frame.destination;
+  enqueueMessage(FrameOwner::Status, description, frame.body, frame.length, false);
 }
 
 void NodeServices::enqueueTransferFrame(uint32_t nowMillis, const RadioSettings &settings) {
@@ -196,9 +202,7 @@ void NodeServices::receive(const ReceivedFrame &frame, uint32_t nowMillis,
     break;
   }
   if (header.source == nodeId_) {
-    if (!isOwnRelayedHello(header)) {
-      writeIdConflictEvent(*events_, header, frame);
-    }
+    writeIdConflictEvent(*events_, header, frame);
     return;
   }
   if (!duplicates_.acceptIfNew(header.source, header.epoch, header.sequence, nowMillis)) {
@@ -206,35 +210,30 @@ void NodeServices::receive(const ReceivedFrame &frame, uint32_t nowMillis,
     return;
   }
 
-  // Every node that this one hears is a neighbor, whoever the frame is for. The source of a
-  // RELAYED_HELLO is not heard: another node relayed its frame.
+  // Every node that this one hears is a neighbor, whoever the frame is for.
   ++receivedCount_;
-  if (body.type != MessageType::RelayedHello) {
-    neighbors.recordFrame(header.source, frame.rssi, frame.snr, nowMillis);
-  }
+  neighbors.recordFrame(header.source, frame.rssi, frame.snr, nowMillis);
   if (header.destination != BROADCAST_NODE_ID && header.destination != nodeId_) {
     return;
-  }
-  if ((body.type == MessageType::Hello || body.type == MessageType::RelayedHello) &&
-      !isSuspended()) {
-    const uint32_t maximumDelayMillis =
-        RELAY_DELAY_TIMES_ON_AIR *
-        computeTimeOnAirMicros(FRAME_OVERHEAD + MAXIMUM_HELLO_SIZE, settings) / 1000;
-    presence.offerRelay(header, payload, payloadLength, maximumDelayMillis, nowMillis);
   }
 
   switch (body.type) {
   case MessageType::Hello:
     presence.handleHello(header, body.hello, frame, nowMillis);
     break;
-  case MessageType::RelayedHello:
-    presence.handleRelayedHello(header, body.hello, nowMillis);
-    break;
   case MessageType::EchoRequest:
     enqueueEchoReply(header, body.echoRequest, frame);
     break;
   case MessageType::EchoReply:
     echo.handleReply(header, body.echoReply, frame);
+    break;
+  case MessageType::StatusRequest:
+    status.handleRequest(header, body.statusRequest, nodeState(), isSuspended(), settings,
+                         nowMillis);
+    break;
+  case MessageType::StatusReply:
+    status.handleReply(header, body.statusReply, payload, payloadLength, frame, isSuspended(),
+                       nowMillis);
     break;
   case MessageType::Test:
     runs.handleTestFrame(header, body.test, frame, settings, nowMillis);
@@ -247,18 +246,6 @@ void NodeServices::receive(const ReceivedFrame &frame, uint32_t nowMillis,
     transfer.handleReport(header, body.report);
     break;
   }
-}
-
-bool NodeServices::isOwnRelayedHello(const FrameHeader &header) const {
-  if (header.type != static_cast<uint8_t>(MessageType::RelayedHello)) {
-    return false;
-  }
-  for (const SentHello &sent : sentHellos_) {
-    if (sent.used && sent.epoch == header.epoch && sent.sequence == header.sequence) {
-      return true;
-    }
-  }
-  return false;
 }
 
 } // namespace firmware

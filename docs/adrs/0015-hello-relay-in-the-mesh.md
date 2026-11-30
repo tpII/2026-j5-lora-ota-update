@@ -1,5 +1,7 @@
 # Retransmisión del HELLO en la malla
 
+Esta decisión quedó reemplazada por la [ADR 0016](0016-status-request-with-route.md): el HELLO ya no se retransmite, y el estado de los nodos lejanos se pide.
+
 Para que el panel conectado a cualquier nodo conozca el estado de toda la red, el HELLO se retransmite. Es el único mensaje que se retransmite, porque es un paquete de estado. Las imágenes ya avanzan salto a salto con el envío y la activación que disparan los HELLO de los vecinos ([ADR 0010](0010-receiver-driven-repair.md) y [ADR 0011](0011-implicit-activation-without-rollback.md)). Retransmitir sus fragmentos o sus reportes llenaría el canal de ráfagas repetidas. TEST mide un único enlace y ECHO multisalto queda en el [trabajo futuro](../future-work.md). El E1 preveía la retransmisión de todos los paquetes con un contador de saltos (§5.2). Esto es un desvío.
 
 La copia es un tipo de mensaje propio, `RELAYED_HELLO` (`0x04`):

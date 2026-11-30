@@ -6,8 +6,8 @@
  *   connection graph announces the version as active, split into distribution (until every node
  *   announces it as available) and activation (from the moment the panel sends `activate`).
  * - M2, flooding efficiency: packets transmitted by every node during the update, from the `tx`
- *   counters of their HELLO messages, divided by the theoretical minimum, fragments times the
- *   number of nodes minus one.
+ *   counters of their status replies and, for a connected node, of its `status` events, divided by
+ *   the theoretical minimum, fragments times the number of nodes minus one.
  * - M3, loss and repair: per receiver, the share of fragments marked missing in its first report
  *   and the number of repair rounds, the `reports` of its `image` event.
  *
@@ -17,6 +17,7 @@
 import type { NodeIdentifier } from "$lib/console/console-event.ts";
 import type { NodeConsoleEvent } from "$lib/measurements/event-journal.ts";
 import { neighborLastHeardHostTime } from "$lib/nodes/neighbor-table.ts";
+import { REMOTE_NODE_EXPIRY_MILLISECONDS } from "$lib/nodes/status-request-schedule.ts";
 import { isNeighborExpired } from "$lib/protocol/protocol-contract.ts";
 import { versionAnnouncementsOf } from "$lib/nodes/version-announcement.ts";
 
@@ -35,8 +36,9 @@ export interface UpdateMetricsInput {
   readonly events: Iterable<NodeConsoleEvent>;
   /**
    * Nodes of the connection graph. By default, the nodes the events name from `loadHostTime` on
-   * (the consoles, the senders of HELLO, the `neighbor` events and the neighbor lists) until the
-   * update converges, without those last heard more than the neighbor expiry before its end.
+   * (the consoles, the senders of HELLO, the `neighbor` events, the nodes that answer a status
+   * request and the neighbor lists) until the update converges, without those last heard more than
+   * the neighbor expiry before its end, or the remote node expiry for those known by status replies.
    */
   readonly nodes?: readonly NodeIdentifier[];
   /**
@@ -159,49 +161,65 @@ export interface UpdateMetrics {
   readonly receivers: readonly ReceiverRepair[];
 }
 
+interface NamedNode {
+  readonly id: NodeIdentifier;
+  readonly hostTime: number;
+  /**
+   * True for a node known by a status reply, which the panel keeps for the remote node expiry
+   * instead of the neighbor expiry, as the connection graph does.
+   */
+  readonly remote: boolean;
+}
+
 /**
  * Every node an event names, for the default node set, with the host time at which it was last
- * heard: the console and the sender of a HELLO or RELAYED_HELLO now, a `neighbor` entry when its
- * last packet arrived.
+ * heard: the console and the sender of a HELLO now, a `neighbor` entry when its last packet
+ * arrived, and the node of a status reply, with the neighbors it lists, now.
  */
-function nodesNamedBy(
-  entry: NodeConsoleEvent,
-): { readonly id: NodeIdentifier; readonly hostTime: number }[] {
+function nodesNamedBy(entry: NodeConsoleEvent): NamedNode[] {
   const { node, event, hostTime } = entry;
-  if (event.ev === "hello" || event.ev === "relayed_hello") {
-    return [node, event.src, ...event.neighbors.map((neighbor) => neighbor.id)].map((id) => ({
-      id,
-      hostTime,
-    }));
+  const console: NamedNode = { id: node, hostTime, remote: false };
+  if (event.ev === "hello") {
+    return [console, { id: event.src, hostTime, remote: false }];
+  }
+  if (event.ev === "status_reply") {
+    return [
+      console,
+      ...[event.src, ...event.neighbors.map((neighbor) => neighbor.id)].map((id) => ({
+        id,
+        hostTime,
+        remote: true,
+      })),
+    ];
   }
   if (event.ev === "neighbor") {
     return [
-      { id: node, hostTime },
-      { id: event.id, hostTime: neighborLastHeardHostTime(event, hostTime) },
+      console,
+      { id: event.id, hostTime: neighborLastHeardHostTime(event, hostTime), remote: false },
     ];
   }
-  return [{ id: node, hostTime }];
+  return [console];
 }
 
 interface TransmissionSample {
   readonly hostTime: number;
-  readonly epoch: number;
+  /** Null for a status reply, which does not carry the epoch of the node. */
+  readonly epoch: number | null;
   readonly count: number;
 }
 
 /**
- * The `tx` counter a HELLO, RELAYED_HELLO or `status` reports, with the epoch of the node, and a boot as a
- * counter at 0. A `neighbor` event repeats the counter of a HELLO heard up to the neighbor expiry
- * before, so it is no sample.
+ * The `tx` counter a status reply or `status` reports, with the epoch of the node when the event
+ * carries it, and a boot as a counter at 0. A HELLO does not carry the counter, so a node without
+ * an open console is counted only through its status replies.
  */
 function transmissionSampleOf(
   entry: NodeConsoleEvent,
 ): { readonly id: NodeIdentifier; readonly sample: TransmissionSample } | null {
   const { event, hostTime } = entry;
   switch (event.ev) {
-    case "hello":
-    case "relayed_hello":
-      return { id: event.src, sample: { hostTime, epoch: event.epoch, count: event.tx } };
+    case "status_reply":
+      return { id: event.src, sample: { hostTime, epoch: null, count: event.tx } };
     case "status":
       return { id: entry.node, sample: { hostTime, epoch: event.epoch, count: event.tx } };
     case "boot":
@@ -238,7 +256,8 @@ interface ConvergenceMeasurement {
 /**
  * M1. Without `fixedNodes`, the node set grows with the nodes the events name until the update
  * converges, so a node that appears afterwards does not reopen it; a node last heard more than the
- * neighbor expiry before an event does not count at that event, as in the connection graph.
+ * neighbor expiry before an event, or the remote node expiry when status replies tell of it, does
+ * not count at that event, as in the connection graph.
  */
 function measureConvergence(
   input: UpdateMetricsInput,
@@ -251,6 +270,7 @@ function measureConvergence(
   /** Host time of the freshest announcement applied to each node. */
   const announced = new Map<NodeIdentifier, number>();
   const lastHeard = new Map<NodeIdentifier, number>();
+  const lastStatusReply = new Map<NodeIdentifier, number>();
   const join = (id: NodeIdentifier): boolean => {
     if (latest.has(id)) {
       return false;
@@ -264,7 +284,9 @@ function measureConvergence(
   }
   const present = (id: NodeIdentifier, hostTime: number): boolean =>
     fixedNodes !== undefined ||
-    !isNeighborExpired(hostTime - (lastHeard.get(id) ?? Number.NEGATIVE_INFINITY));
+    !isNeighborExpired(hostTime - (lastHeard.get(id) ?? Number.NEGATIVE_INFINITY)) ||
+    hostTime - (lastStatusReply.get(id) ?? Number.NEGATIVE_INFINITY) <=
+      REMOTE_NODE_EXPIRY_MILLISECONDS;
   const presentNodes = (hostTime: number): NodeIdentifier[] =>
     [...latest.keys()].filter((id) => present(id, hostTime));
   let distributionEnd: number | null = null;
@@ -277,9 +299,10 @@ function measureConvergence(
   for (const entry of window) {
     if (fixedNodes === undefined) {
       for (const named of nodesNamedBy(entry)) {
-        const heard = lastHeard.get(named.id);
+        const heardTimes = named.remote ? lastStatusReply : lastHeard;
+        const heard = heardTimes.get(named.id);
         if (heard === undefined || named.hostTime > heard) {
-          lastHeard.set(named.id, named.hostTime);
+          heardTimes.set(named.id, named.hostTime);
         }
         // A node that joins before the convergence has unknown versions, so the distribution
         // has not ended for it yet.
@@ -395,7 +418,8 @@ function countTransmissions(
   }
   // The epoch grows at every boot and when the sequence wraps around: under a new epoch, a counter
   // that went down means the node rebooted and counts again from 0. Within one epoch the counter
-  // never goes down, so a lower one is a stale sample, and so is one of an older epoch.
+  // never goes down, so a lower one is a stale sample, and so is one of an older epoch. A status
+  // reply carries no epoch: its counter is fresh, so a lower one means a reboot as well.
   let transmitted = 0;
   let previous = start.count;
   let epoch = start.epoch;
@@ -403,7 +427,11 @@ function countTransmissions(
     if (sample.hostTime <= start.hostTime || sample.hostTime > end.hostTime) {
       continue;
     }
-    if (sample.epoch > epoch) {
+    if (sample.epoch === null || epoch === null) {
+      transmitted += sample.count >= previous ? sample.count - previous : sample.count;
+      previous = sample.count;
+      epoch = sample.epoch ?? epoch;
+    } else if (sample.epoch > epoch) {
       transmitted += sample.count >= previous ? sample.count - previous : sample.count;
       previous = sample.count;
       epoch = sample.epoch;

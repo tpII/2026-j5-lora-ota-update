@@ -2,7 +2,10 @@
 // assembly of the frames, what the node transmits next and the chains across nodes, with the
 // nodes connected through a simulated medium as their radios would connect them.
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -11,16 +14,14 @@
 #include "generated_test_vectors.h"
 #include "host_test_harness.h"
 #include "messages/echo_message.h"
-#include "messages/hello_message.h"
+#include "messages/status_message.h"
 #include "network/frame.h"
-#include "radio/time_on_air.h"
 #include "simulated_network.h"
 
 using namespace firmware;
 
 static constexpr uint16_t OWN_NODE_ID = 0x1A2B;
 static constexpr uint16_t OTHER_NODE_ID = 0x3A7F;
-static constexpr uint16_t FAR_NODE_ID = 0x00C3;
 
 // The type of a transmitted frame as the tx event names it, or "none".
 static std::string kindOf(const QueuedFrame *frame) {
@@ -42,32 +43,6 @@ static std::vector<uint8_t> echoRequestFrom(uint16_t source, uint16_t destinatio
   const size_t length = encodeEchoRequest(EchoRequestMessage{7, MINIMUM_ECHO_SIZE}, body);
   return frameFrom(source, destination, static_cast<uint8_t>(MessageType::EchoRequest), sequence,
                    body, length);
-}
-
-// A HELLO or RELAYED_HELLO that announces the versions, with no neighbors.
-static std::vector<uint8_t> helloFrom(uint16_t source, MessageType type, uint16_t sequence,
-                                      uint32_t version, uint32_t available) {
-  HelloMessage message{};
-  message.announced.modelKnown = true;
-  message.announced.model = BoardModel::HeltecV2;
-  message.announced.version = version;
-  message.announced.available = available;
-  uint8_t body[MAXIMUM_PAYLOAD_SIZE];
-  const size_t length = encodeHello(message, body);
-  return frameFrom(source, BROADCAST_NODE_ID, static_cast<uint8_t>(type), sequence, body, length);
-}
-
-// How many event lines of the node contain every one of the fragments.
-static size_t countLines(const SimulatedNode &node, std::initializer_list<const char *> fragments) {
-  size_t count = 0;
-  for (const std::string &line : node.console.output.lines) {
-    bool matches = true;
-    for (const char *fragment : fragments) {
-      matches = matches && line.find(fragment) != std::string::npos;
-    }
-    count += matches ? 1 : 0;
-  }
-  return count;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -217,108 +192,6 @@ J5_HOST_TEST(testTransmitArbitration) {
   CHECK(!services.transfer.isBurstInProgress(later + 1080));
 }
 
-// A RELAYED_HELLO brings the state of a node that this one does not hear: it orders the
-// activation, but its source does not become a neighbor and gets no burst, unlike the source of a
-// HELLO. The node relays every new HELLO once, after a random wait and with the header of the
-// original, and drops in silence the copies of its own HELLO messages that come back.
-J5_HOST_TEST(testRelayedHelloReception) {
-  SimulatedNode node(OWN_NODE_ID);
-  SimulatedMedium medium{&node};
-  NodeServices &services = node.services;
-  char detail[ERROR_DETAIL_CAPACITY];
-  services.transfer.setFragmentSize(MINIMUM_FRAGMENT_SIZE);
-  CHECK(services.transfer.loadImage(SIGNED_IMAGE_VECTOR_IMAGE, detail, sizeof(detail)) ==
-        ImageLoad::Accepted);
-  // The HELLO of the new available version and the burst of the load.
-  medium.run(100, 1000, 10);
-  CHECK(!services.transfer.isBurstInProgress(1000) && services.queue.isEmpty());
-
-  const std::string version = std::to_string(SIGNED_IMAGE_VECTOR_VERSION);
-  const std::vector<uint8_t> relayed =
-      helloFrom(FAR_NODE_ID, MessageType::RelayedHello, 5, SIGNED_IMAGE_VECTOR_VERSION, 0);
-  node.console.clear();
-  medium.deliver(node, relayed.data(), relayed.size(), 2000);
-  medium.deliver(node, relayed.data(), relayed.size(), 2001);
-  CHECK(node.eventsNamed({"activation", "burst_start", "duplicate"}) ==
-        R"({"t":2000,"ev":"activation","version":)" + version +
-            R"(,"previous":0,"cause":"relayed_hello","src":"00C3"})"
-            "\n"
-            R"({"t":2001,"ev":"duplicate","src":"00C3","epoch":1,"seq":5,"type":"relayed_hello"})");
-  CHECK(services.neighbors.neighbors(2001).size() == 0);
-
-  // The HELLO of the activation leaves first, and the copy within the wait.
-  const QueuedFrame *own = medium.transmit(node, 2010);
-  CHECK(kindOf(own) == "hello");
-  const uint16_t ownSequence = own->description.sequence;
-  const uint32_t maximumDelayMillis =
-      RELAY_DELAY_TIMES_ON_AIR *
-      computeTimeOnAirMicros(FRAME_OVERHEAD + MAXIMUM_HELLO_SIZE, node.settings) / 1000;
-  const QueuedFrame *copy = nullptr;
-  for (uint32_t now = 2020; copy == nullptr && now <= 2000 + maximumDelayMillis + 10; now += 10) {
-    copy = medium.transmit(node, now);
-  }
-  CHECK(kindOf(copy) == "relayed_hello");
-  CHECK(copy->description.source == FAR_NODE_ID && copy->description.sequence == 5);
-  // The copy of a RELAYED_HELLO is the same frame, byte for byte.
-  CHECK(copy->length == relayed.size() &&
-        std::memcmp(copy->data, relayed.data(), relayed.size()) == 0);
-  CHECK(kindOf(medium.transmit(node, 2000 + 2 * maximumDelayMillis + 20)) == "none");
-
-  // Its own HELLO relayed back is dropped without an event; a RELAYED_HELLO with its identifier
-  // that it never sent is a conflict.
-  node.console.clear();
-  const std::vector<uint8_t> ownCopy =
-      helloFrom(OWN_NODE_ID, MessageType::RelayedHello, ownSequence, 0, 0);
-  medium.deliver(node, ownCopy.data(), ownCopy.size(), 3000);
-  CHECK(node.console.output.lines.empty());
-  const std::vector<uint8_t> forged =
-      helloFrom(OWN_NODE_ID, MessageType::RelayedHello, ownSequence + 100, 0, 0);
-  medium.deliver(node, forged.data(), forged.size(), 3000);
-  CHECK(node.eventsNamed({"id_conflict"}) != "");
-
-  // A HELLO from a neighbor that lacks the image starts a burst for it, which goes out before the
-  // copy of that HELLO.
-  const std::vector<uint8_t> direct = helloFrom(OTHER_NODE_ID, MessageType::Hello, 1, 0, 0);
-  medium.deliver(node, direct.data(), direct.size(), 4000);
-  CHECK(kindOf(medium.transmit(node, 4000)) == "fragment");
-  CHECK(countLines(node, {R"("ev":"burst_start")", R"("cause":"hello","trigger":"3A7F")"}) == 1);
-}
-
-// A line of three nodes, A - B - C: the HELLO of each end reaches the other as a RELAYED_HELLO
-// that B relays, so every node learns the state of the network, while each neighbor table keeps
-// only the nodes heard directly. C relays the copy of A once more, which B drops as a repetition,
-// and the copies that come back to their source raise no conflict.
-J5_HOST_TEST(testHelloRelayAcrossLine) {
-  SimulatedNode first(0x00A1);
-  SimulatedNode middle(0x00B2);
-  SimulatedNode last(0x00C3);
-  SimulatedMedium medium{&first, &middle, &last};
-  medium.hears = [&](const SimulatedNode &sender, const SimulatedNode &receiver) {
-    return &sender == &middle || &receiver == &middle;
-  };
-  medium.run(0, 2 * HELLO_PERIOD_MS + FIRST_HELLO_MAXIMUM_DELAY_MS, 10);
-
-  CHECK(countLines(last, {R"("ev":"relayed_hello","src":"00A1")"}) >= 2);
-  CHECK(countLines(first, {R"("ev":"relayed_hello","src":"00C3")"}) >= 2);
-  CHECK(countLines(first, {R"("ev":"hello","src":"00C3")"}) == 0);
-  const uint32_t now = 2 * HELLO_PERIOD_MS + FIRST_HELLO_MAXIMUM_DELAY_MS;
-  CHECK(first.services.neighbors.neighbors(now).size() == 1);
-  CHECK(last.services.neighbors.neighbors(now).size() == 1);
-  CHECK(middle.services.neighbors.neighbors(now).size() == 2);
-
-  // B relays every HELLO of A once, and C relays every copy once.
-  const size_t helloCount = countLines(first, {R"("ev":"tx","type":"hello")"});
-  CHECK(helloCount >= 2);
-  CHECK(countLines(middle, {R"("ev":"tx","type":"relayed_hello")", R"("src":"00A1")"}) ==
-        helloCount);
-  CHECK(countLines(last, {R"("ev":"tx","type":"relayed_hello")", R"("src":"00A1")"}) == helloCount);
-  CHECK(countLines(middle, {R"("ev":"duplicate","src":"00A1")"}) == helloCount);
-  CHECK(countLines(first, {R"("ev":"id_conflict")"}) +
-            countLines(middle, {R"("ev":"id_conflict")"}) +
-            countLines(last, {R"("ev":"id_conflict")"}) ==
-        0);
-}
-
 // A sender with interval 0 finds its next frame due in every pass, so nothing asks whether a HELLO
 // is due while the run goes on. The end of the run still delays the HELLO, which would otherwise
 // leave at once at its old time.
@@ -337,6 +210,50 @@ J5_HOST_TEST(testHelloAfterRunWithoutInterval) {
   CHECK(kindOf(medium.transmit(node, 20030)) == "none");
   CHECK(!services.isHelloDue(20020 + FIRST_HELLO_MINIMUM_DELAY_MS - 1));
   CHECK(kindOf(medium.transmit(node, 20020 + FIRST_HELLO_MAXIMUM_DELAY_MS)) == "hello");
+}
+
+// A status request or reply that waits leaves after the HELLO and after the fragments of a burst,
+// and a suspension drops it.
+J5_HOST_TEST(testStatusFrameArbitration) {
+  SimulatedNode node(OWN_NODE_ID);
+  SimulatedMedium medium{&node};
+  NodeServices &services = node.services;
+  uint16_t sequence = 0;
+  // A request to this node from a neighbor, which it answers at once.
+  const auto deliverRequest = [&](uint32_t nowMillis) {
+    uint8_t body[MAXIMUM_PAYLOAD_SIZE];
+    const size_t length = encodeStatusRequest(
+        StatusRequestMessage{7, OTHER_NODE_ID, OWN_NODE_ID, StatusRoute{}}, body);
+    const std::vector<uint8_t> request =
+        frameFrom(OTHER_NODE_ID, OWN_NODE_ID, static_cast<uint8_t>(MessageType::StatusRequest),
+                  sequence++, body, length);
+    medium.deliver(node, request.data(), request.size(), nowMillis);
+  };
+  char detail[ERROR_DETAIL_CAPACITY];
+  services.transfer.setFragmentSize(MINIMUM_FRAGMENT_SIZE);
+  CHECK(services.transfer.loadImage(SIGNED_IMAGE_VECTOR_IMAGE, detail, sizeof(detail)) ==
+        ImageLoad::Accepted);
+  deliverRequest(100);
+  CHECK(kindOf(medium.transmit(node, 100)) == "hello");
+  uint32_t now = 110;
+  while (services.transfer.isBurstInProgress(now)) {
+    CHECK(kindOf(medium.transmit(node, now)) == "fragment");
+    now += 10;
+  }
+  const QueuedFrame *reply = medium.transmit(node, now);
+  CHECK(kindOf(reply) == "status_reply" && reply->description.destination == OTHER_NODE_ID);
+  CHECK(kindOf(medium.transmit(node, now + 10)) == "none");
+
+  // A node that gets suspended drops the frames that wait, and a suspended node keeps none.
+  deliverRequest(now + 20);
+  node.console.output.millis = now + 20;
+  services.presence.hold(60000, now + 20);
+  CHECK(kindOf(medium.transmit(node, now + 30)) == "none");
+  deliverRequest(now + 40);
+  node.console.output.millis = now + 50;
+  services.presence.release(now + 50);
+  CHECK(kindOf(medium.transmit(node, now + 50 + FIRST_HELLO_MAXIMUM_DELAY_MS)) == "hello");
+  CHECK(kindOf(medium.transmit(node, now + 60 + FIRST_HELLO_MAXIMUM_DELAY_MS)) == "none");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -403,4 +320,129 @@ J5_HOST_TEST(testUpdateBetweenNodes) {
             "\n"
             R"({"t":60,"ev":"burst_start","version":)" +
             version + R"(,"size":231,"count":1,"cause":"complete","trigger":null})");
+}
+
+// The status replies that the console of a node shows, each as "<node> via <route>" followed by
+// " with rtt" when it carries a round trip time.
+static std::vector<std::string> statusRepliesOf(const SimulatedNode &node) {
+  std::vector<std::string> replies;
+  for (const std::string &line : node.console.output.lines) {
+    JsonDocument event;
+    if (line.empty() || line[0] != '{' || deserializeJson(event, line) ||
+        event["ev"] != "status_reply") {
+      continue;
+    }
+    std::string route;
+    for (JsonVariant hop : event["route"].as<JsonArray>()) {
+      route += (route.empty() ? "" : ",") + std::string(hop.as<const char *>());
+    }
+    replies.push_back(std::string(event["src"].as<const char *>()) + " via " +
+                      (route.empty() ? "-" : route) + (event["rtt"].isNull() ? "" : " with rtt"));
+  }
+  std::sort(replies.begin(), replies.end());
+  return replies;
+}
+
+// Frames of a type that a node transmitted, by its tx events.
+static size_t transmittedCount(const SimulatedNode &node, const char *type) {
+  size_t count = 0;
+  for (const std::string &line : node.console.output.lines) {
+    if (line.find(R"("ev":"tx")") != std::string::npos &&
+        line.find(std::string(R"("type":")") + type + "\"") != std::string::npos) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+// Four nodes in a line, each of which hears only the next one: the node at one end asks for the
+// state of the network and learns the state of every other node, with the route to each one
+// (docs/adrs/0016-status-request-with-route.md).
+J5_HOST_TEST(testStatusRequestAcrossLine) {
+  SimulatedNode first(0x00A1);
+  SimulatedNode second(0x00B2);
+  SimulatedNode third(0x00C3);
+  SimulatedNode fourth(0x00D4);
+  SimulatedNode *line[] = {&first, &second, &third, &fourth};
+  SimulatedMedium medium{&first, &second, &third, &fourth};
+  medium.hears = [&](const SimulatedNode &sender, const SimulatedNode &receiver) {
+    const auto position = [&](const SimulatedNode &node) {
+      return std::find(std::begin(line), std::end(line), &node) - std::begin(line);
+    };
+    return std::abs(position(sender) - position(receiver)) == 1;
+  };
+  const auto clearConsoles = [&] {
+    for (SimulatedNode *node : line) {
+      node->console.clear();
+    }
+  };
+  // The first HELLO of every node: each one knows its neighbors.
+  medium.run(0, FIRST_HELLO_MAXIMUM_DELAY_MS + 10, 10);
+  CHECK(second.services.neighbors.neighbors(4000).size() == 2);
+  clearConsoles();
+
+  // To every node: the second node answers straight to the first one, and the third and the
+  // fourth answer through the route of the request.
+  CHECK(first.services.requestStatus(BROADCAST_NODE_ID, StatusRoute{}, first.settings));
+  medium.run(4000, 5500, 1);
+  CHECK(statusRepliesOf(first) ==
+        (std::vector<std::string>{"00B2 via -", "00C3 via 00B2", "00D4 via 00B2,00C3"}));
+  CHECK(transmittedCount(first, "status_request") == 1);
+  // Each node relays the request once, the copies that come back included.
+  CHECK(transmittedCount(second, "status_request") == 1);
+  CHECK(transmittedCount(third, "status_request") == 1);
+  CHECK(transmittedCount(fourth, "status_request") == 1);
+  CHECK(transmittedCount(second, "status_reply") == 3 &&
+        transmittedCount(third, "status_reply") == 2);
+  CHECK(transmittedCount(fourth, "status_reply") == 1);
+  // A relayed frame comes from the node that relayed it, so nobody takes a farther node for a
+  // neighbor.
+  CHECK(first.services.neighbors.neighbors(5500).size() == 1);
+  CHECK(first.eventsNamed({"duplicate", "id_conflict", "drop"}).empty());
+  // The reply of the third node tells how it hears its two neighbors, in the order of its table.
+  const std::string replies = first.eventsNamed({"status_reply"});
+  const std::string fromThird = replies.substr(replies.find(R"("src":"00C3")"));
+  CHECK(fromThird.find(R"({"id":"00B2","rssi":-60,"snr":8})") < fromThird.find('\n'));
+  CHECK(fromThird.find(R"({"id":"00D4","rssi":-60,"snr":8})") < fromThird.find('\n'));
+
+  // To one node, along the route that its reply showed: no waits, and a round trip time.
+  clearConsoles();
+  StatusRoute route{};
+  route.nodes[route.length++] = second.id;
+  route.nodes[route.length++] = third.id;
+  CHECK(first.services.requestStatus(fourth.id, route, first.settings));
+  CHECK(first.services.status.isRequestPending());
+  medium.run(5600, 5700, 1);
+  CHECK(statusRepliesOf(first) == std::vector<std::string>{"00D4 via 00B2,00C3 with rtt"});
+  CHECK(!first.services.status.isRequestPending());
+  CHECK(transmittedCount(second, "status_request") == 1 &&
+        transmittedCount(third, "status_request") == 1);
+  CHECK(transmittedCount(fourth, "status_request") == 0 &&
+        transmittedCount(fourth, "status_reply") == 1);
+  // A neighbor answers a request to it, which is a round trip of one hop.
+  clearConsoles();
+  CHECK(first.services.requestStatus(second.id, StatusRoute{}, first.settings));
+  medium.run(5800, 5900, 1);
+  CHECK(statusRepliesOf(first) == std::vector<std::string>{"00B2 via - with rtt"});
+
+  // A node that does not answer: status_lost once the deadline of the two hops passes.
+  clearConsoles();
+  route.length = 1;
+  CHECK(first.services.requestStatus(0x7777, route, first.settings));
+  medium.run(6000, 6000 + 3 * RESPONSE_MARGIN_MS, 1);
+  CHECK(statusRepliesOf(first).empty() && !first.services.status.isRequestPending());
+  CHECK(first.eventsNamed({"status_lost"}).find(R"("ev":"status_lost","dst":"7777",)") !=
+        std::string::npos);
+  CHECK(first.eventsNamed({"status_lost"}).find(R"("hops":2,)") != std::string::npos);
+  CHECK(transmittedCount(second, "status_request") == 1);
+
+  // A suspended node relays nothing, so the nodes behind it stay out of reach.
+  clearConsoles();
+  second.console.output.millis = 9500;
+  second.services.presence.hold(60000, 9500);
+  CHECK(first.services.requestStatus(BROADCAST_NODE_ID, StatusRoute{}, first.settings));
+  medium.run(9500, 11000, 1);
+  CHECK(statusRepliesOf(first).empty());
+  CHECK(transmittedCount(second, "status_request") == 0 &&
+        transmittedCount(third, "status_request") == 0);
 }

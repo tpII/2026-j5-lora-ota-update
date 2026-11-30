@@ -2,6 +2,7 @@
 // is rejected, and the reception pipeline decodes each body with the codec of its type.
 
 #include <cstring>
+#include <initializer_list>
 
 #include "encoding/byte_order.h"
 #include "host_test_harness.h"
@@ -10,88 +11,113 @@
 #include "messages/hello_message.h"
 #include "messages/message_body.h"
 #include "messages/report_message.h"
+#include "messages/status_message.h"
 #include "messages/test_message.h"
 
 using namespace firmware;
 
 J5_HOST_TEST(testHelloMessage) {
-  HelloMessage message{};
-  message.announced.modelKnown = true;
-  message.announced.model = BoardModel::HeltecV43;
-  message.announced.version = 7;
-  message.announced.available = 9;
-  message.announced.lastFault = VmFault::DivisionByZero;
-  message.announced.vmFailing = true;
-  message.announced.transmitted = 123456;
-  message.neighborCount = 2;
-  message.neighbors[0] = {0x1234, -45, 9.25f};
-  message.neighbors[1] = {0xBEEF, -131, -12.5f};
-
+  const HelloMessage message{AnnouncedState{7, 0x01020304}};
   uint8_t body[MAXIMUM_PAYLOAD_SIZE];
   const size_t length = encodeHello(message, body);
-  CHECK(length == HELLO_FIXED_SIZE + 2 * HELLO_NEIGHBOR_SIZE);
-  CHECK(body[HELLO_MODEL_OFFSET] == static_cast<uint8_t>(BoardModel::HeltecV43));
+  // The versions and nothing else.
+  CHECK(length == HELLO_SIZE && HELLO_SIZE == 8);
   CHECK(readUint32(body + HELLO_VERSION_OFFSET) == 7);
-  CHECK(readUint32(body + HELLO_AVAILABLE_OFFSET) == 9);
-  // The byte vm: the fault code in the mask, the failing bit when the program faulted since the
-  // previous HELLO.
-  CHECK(body[HELLO_VM_STATUS_OFFSET] ==
-        (static_cast<uint8_t>(VmFault::DivisionByZero) | VM_STATUS_FAILING_BIT));
-  CHECK(readUint32(body + HELLO_TRANSMITTED_OFFSET) == 123456);
-  CHECK(body[HELLO_NEIGHBOR_COUNT_OFFSET] == 2);
-  CHECK(readUint16(body + HELLO_FIXED_SIZE + HELLO_NEIGHBOR_ID_OFFSET) == 0x1234);
+  CHECK(readUint32(body + HELLO_AVAILABLE_OFFSET) == 0x01020304);
 
   HelloMessage decoded{};
   CHECK(decodeHello(body, length, decoded));
-  const AnnouncedState &announced = decoded.announced;
-  CHECK(announced.modelKnown && announced.model == BoardModel::HeltecV43);
-  CHECK(announced.version == 7 && announced.available == 9 && announced.transmitted == 123456);
-  CHECK(announced.lastFault == VmFault::DivisionByZero && announced.vmFailing);
+  CHECK(decoded.announced.version == 7 && decoded.announced.available == 0x01020304);
+  CHECK(!decodeHello(body, length - 1, decoded));
+  CHECK(!decodeHello(body, length + 1, decoded));
+  CHECK(!decodeHello(body, 0, decoded));
+}
+
+// The state that ends a STATUS_REPLY, in the reply of a neighbor of the requester.
+J5_HOST_TEST(testNodeState) {
+  StatusReplyMessage reply{1, 0x3A7F, 0x1A2B, StatusRoute{}, NodeState{}};
+  NodeState &state = reply.state;
+  state.modelKnown = true;
+  state.model = BoardModel::HeltecV43;
+  state.version = 7;
+  state.available = 9;
+  state.lastFault = VmFault::DivisionByZero;
+  state.vmFailing = true;
+  state.transmitted = 123456;
+  state.neighborCount = 2;
+  state.neighbors[0] = {0x1234, -45, 9.25f};
+  state.neighbors[1] = {0xBEEF, -131, -12.5f};
+
+  uint8_t body[MAXIMUM_PAYLOAD_SIZE];
+  const size_t length = encodeStatusReply(reply, body);
+  CHECK(length == STATUS_FIXED_SIZE + NODE_STATE_FIXED_SIZE + 2 * NODE_STATE_NEIGHBOR_SIZE);
+  uint8_t *encoded = body + STATUS_FIXED_SIZE;
+  CHECK(encoded[NODE_STATE_MODEL_OFFSET] == static_cast<uint8_t>(BoardModel::HeltecV43));
+  CHECK(readUint32(encoded + NODE_STATE_VERSION_OFFSET) == 7);
+  CHECK(readUint32(encoded + NODE_STATE_AVAILABLE_OFFSET) == 9);
+  // The byte vm: the fault code in the mask, the failing bit when the program faulted since the
+  // last HELLO.
+  CHECK(encoded[NODE_STATE_VM_STATUS_OFFSET] ==
+        (static_cast<uint8_t>(VmFault::DivisionByZero) | VM_STATUS_FAILING_BIT));
+  CHECK(readUint32(encoded + NODE_STATE_TRANSMITTED_OFFSET) == 123456);
+  CHECK(encoded[NODE_STATE_NEIGHBOR_COUNT_OFFSET] == 2);
+  CHECK(readUint16(encoded + NODE_STATE_FIXED_SIZE + NODE_STATE_NEIGHBOR_ID_OFFSET) == 0x1234);
+
+  StatusReplyMessage decodedReply{};
+  CHECK(decodeStatusReply(body, length, decodedReply));
+  const NodeState &decoded = decodedReply.state;
+  CHECK(decoded.modelKnown && decoded.model == BoardModel::HeltecV43);
+  CHECK(decoded.version == 7 && decoded.available == 9 && decoded.transmitted == 123456);
+  CHECK(decoded.lastFault == VmFault::DivisionByZero && decoded.vmFailing);
   CHECK(decoded.neighborCount == 2 && decoded.neighbors[0].id == 0x1234);
   CHECK(decoded.neighbors[0].rssi == -45 && decoded.neighbors[0].snr == 9.25f);
   CHECK(decoded.neighbors[1].id == 0xBEEF);
   CHECK(decoded.neighbors[1].rssi == -131 && decoded.neighbors[1].snr == -12.5f);
 
   // The length must match the neighbor count, and the count stays within MAXIMUM_NEIGHBORS.
-  CHECK(!decodeHello(body, length - 1, decoded));
-  CHECK(!decodeHello(body, length + HELLO_NEIGHBOR_SIZE, decoded));
-  CHECK(!decodeHello(body, HELLO_FIXED_SIZE - 1, decoded));
-  uint8_t full[MAXIMUM_PAYLOAD_SIZE] = {};
-  full[HELLO_NEIGHBOR_COUNT_OFFSET] = MAXIMUM_NEIGHBORS;
-  CHECK(decodeHello(full, MAXIMUM_HELLO_SIZE, decoded));
-  full[HELLO_NEIGHBOR_COUNT_OFFSET] = MAXIMUM_NEIGHBORS + 1;
-  CHECK(!decodeHello(full, MAXIMUM_HELLO_SIZE + HELLO_NEIGHBOR_SIZE, decoded));
-  // A HELLO never lists more than MAXIMUM_NEIGHBORS.
-  message.neighborCount = MAXIMUM_NEIGHBORS + 3;
-  CHECK(encodeHello(message, full) == MAXIMUM_HELLO_SIZE);
+  CHECK(!decodeStatusReply(body, length - 1, decodedReply));
+  CHECK(!decodeStatusReply(body, length + NODE_STATE_NEIGHBOR_SIZE, decodedReply));
+  CHECK(!decodeStatusReply(body, STATUS_FIXED_SIZE + NODE_STATE_FIXED_SIZE - 1, decodedReply));
+  encoded[NODE_STATE_NEIGHBOR_COUNT_OFFSET] = MAXIMUM_NEIGHBORS;
+  CHECK(decodeStatusReply(body, STATUS_FIXED_SIZE + MAXIMUM_NODE_STATE_SIZE, decodedReply));
+  encoded[NODE_STATE_NEIGHBOR_COUNT_OFFSET] = MAXIMUM_NEIGHBORS + 1;
+  CHECK(!decodeStatusReply(
+      body, STATUS_FIXED_SIZE + MAXIMUM_NODE_STATE_SIZE + NODE_STATE_NEIGHBOR_SIZE, decodedReply));
+  // A state never lists more than MAXIMUM_NEIGHBORS.
+  state.neighborCount = MAXIMUM_NEIGHBORS + 3;
+  CHECK(encodeStatusReply(reply, body) == STATUS_FIXED_SIZE + MAXIMUM_NODE_STATE_SIZE);
 }
 
-J5_HOST_TEST(testHelloVirtualMachineStatus) {
-  HelloMessage message{};
+J5_HOST_TEST(testNodeStateVirtualMachineStatus) {
+  StatusReplyMessage reply{1, 0x3A7F, 0x1A2B, StatusRoute{}, NodeState{}};
+  reply.state.model = BoardModel::HeltecV2;
   uint8_t body[MAXIMUM_PAYLOAD_SIZE];
-  HelloMessage decoded{};
+  uint8_t *encoded = body + STATUS_FIXED_SIZE;
+  const size_t length = STATUS_FIXED_SIZE + NODE_STATE_FIXED_SIZE;
+  StatusReplyMessage decoded{};
   // Every fault round trips, with and without the failing bit.
   for (size_t code = 0; code < VM_FAULT_COUNT; ++code) {
     for (int failing = 0; failing < 2; ++failing) {
-      message.announced.lastFault = static_cast<VmFault>(code);
-      message.announced.vmFailing = failing != 0;
-      CHECK(decodeHello(body, encodeHello(message, body), decoded));
-      CHECK(decoded.announced.lastFault == message.announced.lastFault);
-      CHECK(decoded.announced.vmFailing == (failing != 0));
+      reply.state.lastFault = static_cast<VmFault>(code);
+      reply.state.vmFailing = failing != 0;
+      CHECK(decodeStatusReply(body, encodeStatusReply(reply, body), decoded));
+      CHECK(decoded.state.lastFault == reply.state.lastFault);
+      CHECK(decoded.state.vmFailing == (failing != 0));
     }
   }
   // Reserved bits are ignored, and a code outside the contract reads as no fault.
   const uint8_t reservedBits =
       static_cast<uint8_t>(~(VM_STATUS_FAULT_MASK | VM_STATUS_FAILING_BIT));
-  body[HELLO_VM_STATUS_OFFSET] = reservedBits | static_cast<uint8_t>(VmFault::EndOfProgram);
-  CHECK(decodeHello(body, HELLO_FIXED_SIZE, decoded));
-  CHECK(decoded.announced.lastFault == VmFault::EndOfProgram && !decoded.announced.vmFailing);
-  body[HELLO_VM_STATUS_OFFSET] = VM_STATUS_FAULT_MASK | VM_STATUS_FAILING_BIT;
-  CHECK(decodeHello(body, HELLO_FIXED_SIZE, decoded));
-  CHECK(decoded.announced.lastFault == VmFault::None && decoded.announced.vmFailing);
+  encoded[NODE_STATE_VM_STATUS_OFFSET] = reservedBits | static_cast<uint8_t>(VmFault::EndOfProgram);
+  CHECK(decodeStatusReply(body, length, decoded));
+  CHECK(decoded.state.lastFault == VmFault::EndOfProgram && !decoded.state.vmFailing);
+  encoded[NODE_STATE_VM_STATUS_OFFSET] = VM_STATUS_FAULT_MASK | VM_STATUS_FAILING_BIT;
+  CHECK(decodeStatusReply(body, length, decoded));
+  CHECK(decoded.state.lastFault == VmFault::None && decoded.state.vmFailing);
   // A model code outside the contract is not a known model.
-  body[HELLO_MODEL_OFFSET] = 0;
-  CHECK(decodeHello(body, HELLO_FIXED_SIZE, decoded) && !decoded.announced.modelKnown);
+  CHECK(decoded.state.modelKnown);
+  encoded[NODE_STATE_MODEL_OFFSET] = 0;
+  CHECK(decodeStatusReply(body, length, decoded) && !decoded.state.modelKnown);
 }
 
 J5_HOST_TEST(testEchoMessages) {
@@ -114,6 +140,97 @@ J5_HOST_TEST(testEchoMessages) {
   CHECK(decodedReply.number == 42 && decodedReply.size == MAXIMUM_PAYLOAD_SIZE);
   CHECK(decodedReply.rssi == -88.0f && decodedReply.snr == -3.25f);
   CHECK(!decodeEchoReply(body, ECHO_REPLY_FIELDS_SIZE - 1, decodedReply));
+}
+
+static StatusRoute routeOf(std::initializer_list<uint16_t> nodes) {
+  StatusRoute route{};
+  for (const uint16_t node : nodes) {
+    route.nodes[route.length++] = node;
+  }
+  return route;
+}
+
+J5_HOST_TEST(testStatusMessages) {
+  uint8_t body[MAXIMUM_PAYLOAD_SIZE];
+  const StatusRequestMessage request{0x0102, 0x3A7F, BROADCAST_NODE_ID, routeOf({0x5C21})};
+  const size_t requestLength = encodeStatusRequest(request, body);
+  static constexpr uint8_t REQUEST_BYTES[] = {0x02, 0x01, 0x7F, 0x3A, 0xFF, 0xFF, 0x01, 0x21, 0x5C};
+  CHECK(requestLength == sizeof(REQUEST_BYTES) &&
+        std::memcmp(body, REQUEST_BYTES, requestLength) == 0);
+  StatusRequestMessage decodedRequest{};
+  CHECK(decodeStatusRequest(body, requestLength, decodedRequest));
+  CHECK(decodedRequest.number == 0x0102 && decodedRequest.requester == 0x3A7F);
+  CHECK(decodedRequest.node == BROADCAST_NODE_ID && decodedRequest.route.length == 1);
+  CHECK(findInRoute(decodedRequest.route, 0x5C21) == 0);
+  CHECK(findInRoute(decodedRequest.route, 0x3A7F) == decodedRequest.route.length);
+  // The length is that of the fixed part and the route, exactly.
+  CHECK(!decodeStatusRequest(body, requestLength - 1, decodedRequest));
+  CHECK(!decodeStatusRequest(body, requestLength + 1, decodedRequest));
+  CHECK(!decodeStatusRequest(body, STATUS_FIXED_SIZE - 1, decodedRequest));
+
+  const auto isValidRequest = [&](uint16_t requester, uint16_t node, const StatusRoute &route) {
+    const size_t length =
+        encodeStatusRequest(StatusRequestMessage{1, requester, node, route}, body);
+    return decodeStatusRequest(body, length, decodedRequest);
+  };
+  // A request names a requester and either one other node or all of them.
+  CHECK(isValidRequest(0x3A7F, 0x1A2B, routeOf({})));
+  CHECK(isValidRequest(0x3A7F, BROADCAST_NODE_ID, routeOf({})));
+  CHECK(!isValidRequest(NO_NODE_ID, 0x1A2B, routeOf({})));
+  CHECK(!isValidRequest(BROADCAST_NODE_ID, 0x1A2B, routeOf({})));
+  CHECK(!isValidRequest(0x3A7F, NO_NODE_ID, routeOf({})));
+  CHECK(!isValidRequest(0x3A7F, 0x3A7F, routeOf({})));
+  // The route lists nodes, none of them the requester or the node, and none of them twice, so
+  // that a frame cannot travel it in a circle.
+  CHECK(isValidRequest(0x3A7F, 0x1A2B, routeOf({1, 2, 3, 4, 5, 6, 7, 8})));
+  CHECK(decodedRequest.route.length == MAXIMUM_ROUTE_LENGTH && decodedRequest.route.nodes[7] == 8);
+  CHECK(!isValidRequest(0x3A7F, 0x1A2B, routeOf({1, NO_NODE_ID})));
+  CHECK(!isValidRequest(0x3A7F, 0x1A2B, routeOf({1, BROADCAST_NODE_ID})));
+  CHECK(!isValidRequest(0x3A7F, 0x1A2B, routeOf({1, 0x3A7F})));
+  CHECK(!isValidRequest(0x3A7F, 0x1A2B, routeOf({0x1A2B, 1})));
+  CHECK(!isValidRequest(0x3A7F, 0x1A2B, routeOf({1, 2, 1})));
+  // One node more than a route holds, with the bytes it would take.
+  std::memset(body, 0, sizeof(body));
+  writeUint16(body + STATUS_REQUESTER_OFFSET, 0x3A7F);
+  writeUint16(body + STATUS_NODE_OFFSET, 0x1A2B);
+  body[STATUS_ROUTE_LENGTH_OFFSET] = MAXIMUM_ROUTE_LENGTH + 1;
+  for (size_t index = 0; index <= MAXIMUM_ROUTE_LENGTH; ++index) {
+    writeUint16(body + STATUS_FIXED_SIZE + index * STATUS_ROUTE_ENTRY_SIZE,
+                static_cast<uint16_t>(index + 1));
+  }
+  CHECK(!decodeStatusRequest(body, MAXIMUM_STATUS_REQUEST_SIZE + STATUS_ROUTE_ENTRY_SIZE,
+                             decodedRequest));
+
+  // A reply carries the route of its request and, after it, the state of the node.
+  StatusReplyMessage reply{0x0102, 0x3A7F, 0x1A2B, routeOf({0x5C21, 0x00F4}), NodeState{}};
+  reply.state.modelKnown = true;
+  reply.state.model = BoardModel::HeltecV43;
+  reply.state.version = 7;
+  reply.state.available = 9;
+  reply.state.transmitted = 12;
+  reply.state.neighborCount = 1;
+  reply.state.neighbors[0] = HeardNeighbor{0x00F4, -71, 9.5f};
+  const size_t routingLength = STATUS_FIXED_SIZE + 2 * STATUS_ROUTE_ENTRY_SIZE;
+  const size_t replyLength = encodeStatusReply(reply, body);
+  CHECK(replyLength == routingLength + NODE_STATE_FIXED_SIZE + NODE_STATE_NEIGHBOR_SIZE);
+  StatusReplyMessage decodedReply{};
+  CHECK(decodeStatusReply(body, replyLength, decodedReply));
+  CHECK(decodedReply.number == 0x0102 && decodedReply.requester == 0x3A7F);
+  CHECK(decodedReply.node == 0x1A2B && decodedReply.route.length == 2);
+  CHECK(decodedReply.route.nodes[0] == 0x5C21 && decodedReply.route.nodes[1] == 0x00F4);
+  CHECK(decodedReply.state.model == BoardModel::HeltecV43);
+  CHECK(decodedReply.state.version == 7 && decodedReply.state.available == 9);
+  CHECK(decodedReply.state.neighborCount == 1 && decodedReply.state.neighbors[0].id == 0x00F4);
+  CHECK(decodedReply.state.neighbors[0].rssi == -71 && decodedReply.state.neighbors[0].snr == 9.5f);
+  // The state must be whole, and the node, one node.
+  CHECK(!decodeStatusReply(body, replyLength - 1, decodedReply));
+  CHECK(!decodeStatusReply(body, routingLength, decodedReply));
+  reply.node = BROADCAST_NODE_ID;
+  CHECK(!decodeStatusReply(body, encodeStatusReply(reply, body), decodedReply));
+  reply.node = reply.requester;
+  CHECK(!decodeStatusReply(body, encodeStatusReply(reply, body), decodedReply));
+  reply.node = 0x00F4;
+  CHECK(!decodeStatusReply(body, encodeStatusReply(reply, body), decodedReply));
 }
 
 J5_HOST_TEST(testTestMessage) {
@@ -263,7 +380,7 @@ J5_HOST_TEST(testMessageBodyDecoding) {
   const size_t helloLength = encodeHello(HelloMessage{}, body);
   CHECK(decodeMessageBody(static_cast<uint8_t>(MessageType::Hello), body, helloLength, decoded) ==
         BodyCheck::Valid);
-  CHECK(decoded.type == MessageType::Hello && decoded.hello.neighborCount == 0);
+  CHECK(decoded.type == MessageType::Hello && decoded.hello.announced.version == 0);
   CHECK(decodeMessageBody(static_cast<uint8_t>(MessageType::Hello), body, helloLength + 1,
                           decoded) == BodyCheck::Invalid);
 
@@ -274,6 +391,20 @@ J5_HOST_TEST(testMessageBodyDecoding) {
   CHECK(decoded.echoRequest.size == 20);
   CHECK(decodeMessageBody(static_cast<uint8_t>(MessageType::EchoReply), body,
                           ECHO_REPLY_FIELDS_SIZE - 1, decoded) == BodyCheck::Invalid);
+
+  const size_t statusLength =
+      encodeStatusRequest(StatusRequestMessage{9, 0x3A7F, BROADCAST_NODE_ID, StatusRoute{}}, body);
+  CHECK(decodeMessageBody(static_cast<uint8_t>(MessageType::StatusRequest), body, statusLength,
+                          decoded) == BodyCheck::Valid);
+  CHECK(decoded.type == MessageType::StatusRequest && decoded.statusRequest.number == 9);
+  // A reply has the state of the node after the route.
+  CHECK(decodeMessageBody(static_cast<uint8_t>(MessageType::StatusReply), body, statusLength,
+                          decoded) == BodyCheck::Invalid);
+  StatusReplyMessage statusReply{9, 0x3A7F, 0x1A2B, StatusRoute{}, NodeState{}};
+  const size_t replyLength = encodeStatusReply(statusReply, body);
+  CHECK(decodeMessageBody(static_cast<uint8_t>(MessageType::StatusReply), body, replyLength,
+                          decoded) == BodyCheck::Valid);
+  CHECK(decoded.type == MessageType::StatusReply && decoded.statusReply.node == 0x1A2B);
 
   encodeTest(TestMessage{4, 1, 2, 0, TEST_FIELDS_SIZE}, body);
   CHECK(decodeMessageBody(static_cast<uint8_t>(MessageType::Test), body, TEST_FIELDS_SIZE,

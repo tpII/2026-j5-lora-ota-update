@@ -40,13 +40,15 @@
     <h3 class="panel-section-title">Métricas de la actualización</h3>
     <p class="panel-hint">
       M1, M2 y M3 se calculan con los eventos registrados desde que el panel envió load_image. Los nodos del grafo son
-      todos los que nombran esos eventos. M2 cuenta todos los paquetes, HELLO incluidos, según los contadores tx de los
-      HELLO y de status; los fragmentos y los reportes se cuentan solo en los nodos conectados.
+      todos los que nombran esos eventos. M2 cuenta todos los paquetes, HELLO incluidos, según los contadores tx de las
+      respuestas de estado y, en un nodo conectado, de status; los fragmentos y los reportes se cuentan solo en los
+      nodos conectados.
     </p>
 
     {#if versions.length === 0}
       <p class="text-sm text-muted">
-        El panel todavía no cargó ninguna imagen desde que se descartó el registro de mediciones.
+        El panel todavía no cargó ninguna imagen desde que se descartó el registro de mediciones. Lo que sus nodos
+        vieron de una actualización cargada desde otro panel se exporta en Mediciones, con «Exportar los eventos».
       </p>
     {:else}
       <label class="panel-label w-fit">

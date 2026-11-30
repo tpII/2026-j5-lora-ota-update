@@ -17,6 +17,6 @@ La prueba se hace en campo, con un operador en cada nodo y cada uno conectado al
 - El modo receptor mantiene la suspensión todo el tiempo que esté activo: pide el plazo máximo y el panel lo renueva cada 30 minutos.
 - Si el panel pierde la conexión, los HELLO vuelven solos al vencer el plazo, pero la modulación de prueba queda hasta que se cambie desde Radio o se reinicie el nodo.
 - Mientras dura la suspensión, el OLED tampoco se redibuja, para no demorar las respuestas de eco.
-- Los nodos que no participan siguen enviando y retransmitiendo HELLO con la modulación de la red. Si la prueba usa esa misma modulación, pueden chocar con los ecos.
-- Mientras dura la suspensión, el nodo tampoco retransmite los HELLO de otros nodos ([ADR 0015](0015-hello-relay-in-the-mesh.md)). Los nodos que el panel solo ve a través de él desaparecen del grafo hasta que la suspensión termina.
+- Los nodos que no participan siguen enviando HELLO con la modulación de la red. Si la prueba usa esa misma modulación, pueden chocar con los ecos.
+- Mientras dura la suspensión, el nodo tampoco retransmite ni responde los pedidos de estado de otros nodos, y no acepta el comando `status_request` ([ADR 0016](0016-status-request-with-route.md)). Los nodos a los que el panel solo llega a través de él no responden hasta que la suspensión termina.
 - Si la prueba dura más de 60 s, los vecinos que no participan dejan de listar a los dos nodos hasta el próximo HELLO.

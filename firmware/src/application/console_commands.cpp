@@ -78,6 +78,38 @@ static void requestEcho(CommandInvocation &invocation) {
   }
 }
 
+static void requestStatus(CommandInvocation &invocation) {
+  NodeServices &services = invocation.services();
+  uint16_t node = BROADCAST_NODE_ID;
+  StatusRoute route{};
+  // The node and the nodes of the route: other nodes, each of them once.
+  for (size_t index = 0; index < invocation.argumentCount(); ++index) {
+    uint16_t id = 0;
+    if (!parseNodeIdentifier(invocation.argument(index), id) || id == NO_NODE_ID ||
+        id == BROADCAST_NODE_ID || id == services.nodeId() || id == node ||
+        findInRoute(route, id) != route.length) {
+      invocation.reject(ErrorReason::Usage, "ids of other nodes, each of them once");
+      return;
+    }
+    if (index == 0) {
+      node = id;
+    } else {
+      route.nodes[route.length++] = id;
+    }
+  }
+  if (services.presence.isHeld()) {
+    invocation.reject(ErrorReason::Busy, "presence off");
+    return;
+  }
+  if (node != BROADCAST_NODE_ID && services.status.isRequestPending()) {
+    invocation.reject(ErrorReason::Busy, "status request pending");
+    return;
+  }
+  if (!services.requestStatus(node, route, invocation.node().requestedRadioSettings())) {
+    invocation.reject(ErrorReason::Busy, "transmit queue full");
+  }
+}
+
 static void stopRun(CommandInvocation &invocation) {
   TestRunService &runs = invocation.services().runs;
   if (!runs.isSending()) {
@@ -212,6 +244,8 @@ static CommandHandler handlerOf(CommandAction action) {
     return changeRadio;
   case CommandAction::RequestEcho:
     return requestEcho;
+  case CommandAction::RequestStatus:
+    return requestStatus;
   case CommandAction::StopRun:
     return stopRun;
   case CommandAction::StartRun:
@@ -348,6 +382,12 @@ void executeCommandLine(char *line, bool overflowed, uint32_t nowMillis,
   EventSink &events = context.events;
   const size_t length = strlen(line);
   const CommandLine words(line);
+  // A line that starts as an event is output of this node that the serial port of the computer
+  // returned to it while the port opened (docs/protocol/console.md, "Comandos"). It has no answer,
+  // whatever its length.
+  if (words.commandWord()[0] == '{') {
+    return;
+  }
   const ConsoleCommand *command = findCommand(words.commandWord());
   const size_t lineLimit = command != nullptr ? command->maximumLineLength : CONSOLE_LINE_CAPACITY;
   if (overflowed || length > lineLimit) {

@@ -2,7 +2,6 @@
 
 #include <esp_random.h>
 #include <math.h>
-#include <string.h>
 
 #include "../timing/millisecond_clock.h"
 
@@ -10,44 +9,6 @@ namespace firmware {
 
 static uint32_t randomBetween(uint32_t minimum, uint32_t maximum) {
   return minimum + esp_random() % (maximum - minimum + 1);
-}
-
-static void setAnnouncedFields(JsonObject event, const AnnouncedState &state) {
-  if (state.modelKnown) {
-    event["model"] = boardModelName(state.model);
-  } else {
-    event["model"] = nullptr;
-  }
-  event["version"] = state.version;
-  event["available"] = state.available;
-  if (state.lastFault == VmFault::None) {
-    event["vm_fault"] = nullptr;
-  } else {
-    event["vm_fault"] = vmFaultName(state.lastFault);
-  }
-  event["vm_failing"] = state.vmFailing;
-  event["tx"] = state.transmitted;
-}
-
-// The fields of hello and relayed_hello that describe the node that sent the HELLO.
-static void setHelloOrigin(JsonObject event, const FrameHeader &header,
-                           const HelloMessage &message) {
-  setNodeId(event, "src", header.source);
-  event["epoch"] = header.epoch;
-  event["seq"] = header.sequence;
-  setAnnouncedFields(event, message.announced);
-}
-
-// How the node that sent the HELLO hears each of its neighbors.
-static void setHelloNeighbors(JsonObject event, const HelloMessage &message) {
-  JsonArray neighbors = event["neighbors"].to<JsonArray>();
-  for (uint8_t index = 0; index < message.neighborCount; ++index) {
-    const HelloNeighborEntry &entry = message.neighbors[index];
-    JsonObject neighbor = neighbors.add<JsonObject>();
-    setNodeId(neighbor, "id", entry.id);
-    neighbor["rssi"] = entry.rssi;
-    setSnr(neighbor, "snr", entry.snr);
-  }
 }
 
 void PresenceService::begin(EventSink &events, NeighborTable &neighbors, HelloListener &listener,
@@ -65,14 +26,7 @@ bool PresenceService::isPeriodicHelloDue(uint32_t nowMillis) const {
 
 size_t PresenceService::buildHello(const AnnouncedState &announced, uint32_t nowMillis,
                                    FrameDescription &description, uint8_t *payload) {
-  HelloMessage message{};
-  message.announced = announced;
-  for (const Neighbor &neighbor : neighbors_->neighbors(nowMillis)) {
-    HelloNeighborEntry &entry = message.neighbors[message.neighborCount++];
-    entry.id = neighbor.id;
-    entry.rssi = static_cast<int16_t>(lroundf(neighbor.rssi));
-    entry.snr = neighbor.snr;
-  }
+  const HelloMessage message{announced};
   description.type = MessageType::Hello;
   description.destination = BROADCAST_NODE_ID;
 
@@ -122,7 +76,13 @@ void PresenceService::reportNeighbors(uint32_t nowMillis) {
   for (const Neighbor &neighbor : neighbors_->neighbors(nowMillis)) {
     JsonObject event = events_->beginEvent(ConsoleEvent::Neighbor);
     setNodeId(event, "id", neighbor.id);
-    setAnnouncedFields(event, neighbor.announced);
+    if (neighbor.helloHeard) {
+      event["version"] = neighbor.announced.version;
+      event["available"] = neighbor.announced.available;
+    } else {
+      event["version"] = nullptr;
+      event["available"] = nullptr;
+    }
     setLinkQuality(event, neighbor.rssi, neighbor.snr);
     event["age"] = nowMillis - neighbor.lastHeardMillis;
     events_->writeEvent();
@@ -134,77 +94,16 @@ void PresenceService::handleHello(const FrameHeader &header, const HelloMessage 
   neighbors_->recordHello(header.source, message.announced, frame.rssi, frame.snr, nowMillis);
 
   JsonObject event = events_->beginEvent(ConsoleEvent::Hello);
-  setHelloOrigin(event, header, message);
+  setNodeId(event, "src", header.source);
+  event["epoch"] = header.epoch;
+  event["seq"] = header.sequence;
+  event["version"] = message.announced.version;
+  event["available"] = message.announced.available;
   setLinkQuality(event, frame.rssi, frame.snr);
   event["ferr"] = lroundf(frame.frequencyError);
-  setHelloNeighbors(event, message);
   events_->writeEvent();
   events_->debug("hello %04X %.0f dBm", header.source, frame.rssi);
   listener_->onNeighborHello(header.source, message.announced, nowMillis);
-}
-
-void PresenceService::handleRelayedHello(const FrameHeader &header, const HelloMessage &message,
-                                         uint32_t nowMillis) {
-  JsonObject event = events_->beginEvent(ConsoleEvent::RelayedHello);
-  setHelloOrigin(event, header, message);
-  setHelloNeighbors(event, message);
-  events_->writeEvent();
-  events_->debug("hello %04X relayed", header.source);
-  listener_->onRelayedHello(header.source, message.announced, nowMillis);
-}
-
-void PresenceService::offerRelay(const FrameHeader &header, const uint8_t *body, size_t length,
-                                 uint32_t maximumDelayMillis, uint32_t nowMillis) {
-  if (length > MAXIMUM_HELLO_SIZE) {
-    return;
-  }
-  PendingRelay &relay = placeForRelay(header.source);
-  relay.used = true;
-  relay.copy.source = header.source;
-  relay.copy.epoch = header.epoch;
-  relay.copy.sequence = header.sequence;
-  relay.copy.length = length;
-  memcpy(relay.copy.body, body, length);
-  relay.offeredMillis = nowMillis;
-  relay.dueMillis = nowMillis + randomBetween(0, maximumDelayMillis);
-}
-
-bool PresenceService::takeDueRelay(uint32_t nowMillis, RelayCopy &copy) {
-  PendingRelay *first = nullptr;
-  for (PendingRelay &relay : relays_) {
-    if (relay.used && hasReached(nowMillis, relay.dueMillis) &&
-        (first == nullptr || hasReached(first->dueMillis, relay.dueMillis))) {
-      first = &relay;
-    }
-  }
-  if (first == nullptr) {
-    return false;
-  }
-  copy = first->copy;
-  first->used = false;
-  return true;
-}
-
-void PresenceService::discardRelays() {
-  for (PendingRelay &relay : relays_) {
-    relay.used = false;
-  }
-}
-
-PresenceService::PendingRelay &PresenceService::placeForRelay(uint16_t source) {
-  PendingRelay *free = nullptr;
-  PendingRelay *oldest = &relays_[0];
-  for (PendingRelay &relay : relays_) {
-    if (relay.used && relay.copy.source == source) {
-      return relay;
-    }
-    if (!relay.used) {
-      free = free == nullptr ? &relay : free;
-    } else if (!oldest->used || hasReached(oldest->offeredMillis, relay.offeredMillis)) {
-      oldest = &relay;
-    }
-  }
-  return free != nullptr ? *free : *oldest;
 }
 
 void PresenceService::endHold(uint32_t nowMillis) {

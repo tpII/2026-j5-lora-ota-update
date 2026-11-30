@@ -98,6 +98,21 @@ public:
     return text;
   }
 
+  // The status request that a line queued, as "status_request <destination> <body length>", or ""
+  // for none. The request fails to go out, so a directed one no longer waits.
+  std::string takeStatusRequest() {
+    if (services.queue.isEmpty() ||
+        services.queue.next().description.type != MessageType::StatusRequest) {
+      return "";
+    }
+    const QueuedFrame &frame = services.queue.next();
+    char text[40];
+    std::snprintf(text, sizeof(text), "status_request %04X %u", frame.description.destination,
+                  static_cast<unsigned>(frame.length - FRAME_OVERHEAD));
+    services.recordTransmitFailure();
+    return text;
+  }
+
   // Sends a HELLO through the transmitter, so that resend has a frame to repeat. A hold of the
   // HELLO messages ends first.
   void sendFrame() {
@@ -212,6 +227,7 @@ J5_HOST_TEST(testCommandHelp) {
       "  status",
       std::string("  ") + RADIO_USAGE,
       "  echo <id> [size]",
+      "  status_request [<id> [<via> ...]]",
       "  run <count> <size> <interval_ms> | run stop",
       "  wifi on|off",
       "  resend",
@@ -235,6 +251,13 @@ J5_HOST_TEST(testCommandLineErrors) {
   // Command words are lowercase, and an unknown one is cut to ERROR_COMMAND_WORD_LENGTH characters.
   CHECK(node.execute("STATUS") == error("STATUS", "unknown_command"));
   CHECK(node.execute("abcdefghijklmnopqrstuvwxyz") == error("abcdefghijklmno", "unknown_command"));
+
+  // An event of the node that the serial port returned to it has no answer: whole, cut short and
+  // joined to the command that followed it, or longer than any command.
+  CHECK(node.execute(R"({"t":552,"ev":"boot","id":"F604","model":"V4.3"})") == "");
+  CHECK(node.execute(R"( {"t":552,"ev":"boot","id":"F6status)") == "");
+  CHECK(node.execute("{" + std::string(CONSOLE_LINE_CAPACITY, 'x')) == "");
+  CHECK(node.execute(R"({"t":552,"ev":"boot")", true) == "" && node.actions.empty());
 
   // Every command takes CONSOLE_LINE_CAPACITY characters, and load_image a whole image.
   const std::string status = "status" + std::string(CONSOLE_LINE_CAPACITY - 6, ' ');
@@ -271,6 +294,21 @@ J5_HOST_TEST(testCommandUsage) {
   CHECK(node.execute("echo FFFF") == error("echo", "usage", echoNode));
   CHECK(node.execute("echo 12345") == error("echo", "usage", echoNode));
   CHECK(node.execute("echo 0x12") == error("echo", "usage", echoNode));
+  // The node and the nodes of the route of a status request: other nodes, each of them once, and
+  // at most MAXIMUM_ROUTE_LENGTH in the route.
+  const char *const statusUsage = "status_request [<id> [<via> ...]]";
+  const char *const statusNodes = "ids of other nodes, each of them once";
+  CHECK(node.execute("status_request 1A2B") == error("status_request", "usage", statusNodes));
+  CHECK(node.execute("status_request FFFF") == error("status_request", "usage", statusNodes));
+  CHECK(node.execute("status_request all") == error("status_request", "usage", statusNodes));
+  CHECK(node.execute("status_request 3A7F 3A7F") == error("status_request", "usage", statusNodes));
+  CHECK(node.execute("status_request 3A7F 1A2B") == error("status_request", "usage", statusNodes));
+  CHECK(node.execute("status_request 3A7F 00F4 0000") ==
+        error("status_request", "usage", statusNodes));
+  CHECK(node.execute("status_request 3A7F 00F4 5C21 00F4") ==
+        error("status_request", "usage", statusNodes));
+  CHECK(node.execute("status_request 3A7F 0001 0002 0003 0004 0005 0006 0007 0008 0009") ==
+        error("status_request", "usage", statusUsage));
   CHECK(node.execute("run") == error("run", "usage", runUsage));
   CHECK(node.execute("run 5") == error("run", "usage", runUsage));
   CHECK(node.execute("run 5 16") == error("run", "usage", runUsage));
@@ -340,6 +378,8 @@ J5_HOST_TEST(testCommandPreconditions) {
   CHECK(node.execute("echo zz") == error("echo", "busy"));
   CHECK(node.execute("echo") == error("echo", "usage", "echo <id> [size]"));
   CHECK(node.execute("run 1 16 0") == error("run", "busy"));
+  CHECK(node.execute("status_request") == error("status_request", "busy"));
+  CHECK(node.execute("status_request 3A7F") == error("status_request", "busy"));
   CHECK(node.execute("resend") == error("resend", "busy"));
   CHECK(node.perform("radio") == "radio");
   CHECK(node.execute("presence off 5") == event(R"("ev":"presence","state":"off","remaining":5)"));
@@ -351,6 +391,7 @@ J5_HOST_TEST(testCommandPreconditions) {
   CHECK(node.run("echo 3A7F").empty());
   CHECK(node.execute("echo 3A7F") == error("echo", "busy"));
   CHECK(node.execute("run 1 16 0") == error("run", "busy"));
+  CHECK(node.execute("status_request") == error("status_request", "busy"));
   CHECK(node.perform("radio sf 8") == "radio sf 8 bw 500 sync 18 preamble 8");
   CHECK(node.execute("resend") == error("resend", "usage", "nothing to resend"));
   CHECK(node.takeEchoRequest() == "echo 3A7F 16" && !node.services.echo.isPending());
@@ -359,6 +400,7 @@ J5_HOST_TEST(testCommandPreconditions) {
   const char *const notStarted = "radio not started";
   CHECK(node.execute("echo 3A7F") == error("echo", "radio_failure", notStarted));
   CHECK(node.execute("run 1 16 0") == error("run", "radio_failure", notStarted));
+  CHECK(node.execute("status_request") == error("status_request", "radio_failure", notStarted));
   CHECK(node.execute("radio reset") == error("radio", "radio_failure", notStarted));
   CHECK(node.execute("resend") == error("resend", "radio_failure", notStarted));
   CHECK(node.perform("radio") == "radio");
@@ -397,6 +439,42 @@ J5_HOST_TEST(testCommandNodeActions) {
   }
   CHECK(node.execute("echo 3A7F") == error("echo", "busy", "transmit queue full"));
   CHECK(!node.services.echo.isPending());
+  CHECK(node.execute("status_request 3A7F") ==
+        error("status_request", "busy", "transmit queue full"));
+  CHECK(!node.services.status.isRequestPending());
+}
+
+// A status request goes to every node or, with the node and its route, to the first node of the
+// route. Only one directed request waits for its reply at a time.
+J5_HOST_TEST(testCommandStatusRequest) {
+  CommandTestNode node;
+  const size_t fixedLength = STATUS_FIXED_SIZE;
+  const auto queued = [&](const char *destination, size_t bodyLength) {
+    return std::string("status_request ") + destination + " " + std::to_string(bodyLength);
+  };
+  CHECK(node.run("status_request").empty() && !node.services.status.isRequestPending());
+  CHECK(node.takeStatusRequest() == queued("FFFF", fixedLength));
+
+  CHECK(node.run("status_request 3a7f").empty() && node.services.status.isRequestPending());
+  CHECK(node.execute("status_request 00F4") ==
+        error("status_request", "busy", "status request pending"));
+  // A request to every node does not wait for a reply, so it goes out all the same.
+  CHECK(node.run("status_request").empty());
+  CHECK(node.takeStatusRequest() == queued("3A7F", fixedLength));
+  CHECK(!node.services.status.isRequestPending());
+  CHECK(node.takeStatusRequest() == queued("FFFF", fixedLength));
+
+  CHECK(node.run("status_request 3A7F 00F4 5C21").empty());
+  CHECK(node.takeStatusRequest() == queued("00F4", fixedLength + 2 * STATUS_ROUTE_ENTRY_SIZE));
+  CHECK(node.run("status_request 3A7F 0001 0002 0003 0004 0005 0006 0007 0008").empty());
+  CHECK(node.takeStatusRequest() == queued("0001", MAXIMUM_STATUS_REQUEST_SIZE));
+
+  // The operator holds the HELLO messages to keep the channel free: a request would fill it with
+  // relayed frames and replies.
+  node.run("presence off 5");
+  CHECK(node.execute("status_request") == error("status_request", "busy", "presence off"));
+  CHECK(node.execute("status_request 3A7F") == error("status_request", "busy", "presence off"));
+  CHECK(node.services.queue.isEmpty());
 }
 
 J5_HOST_TEST(testCommandServiceActions) {

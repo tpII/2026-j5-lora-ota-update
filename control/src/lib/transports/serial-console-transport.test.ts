@@ -117,11 +117,17 @@ describe("SerialConsoleTransport", () => {
     expect(lines).toEqual(['{"t":1,"ev":"wifi","state":"on"}', "boot 3A7F V4.3 e12"]);
   });
 
+  it("sends an empty line when it opens, which ends the text the port returned to the node", async () => {
+    const { port, transport, receiver } = createTransport();
+    await transport.open(receiver);
+    expect(port.written).toEqual(["\n"]);
+  });
+
   it("writes each command with a trailing line end, in order", async () => {
     const { port, transport, receiver } = createTransport();
     await transport.open(receiver);
     await Promise.all([transport.writeLine("status"), transport.writeLine("radio sf 9")]);
-    expect(port.written).toEqual(["status\n", "radio sf 9\n"]);
+    expect(port.written).toEqual(["\n", "status\n", "radio sf 9\n"]);
   });
 
   it("keeps reading after a recoverable error", async () => {

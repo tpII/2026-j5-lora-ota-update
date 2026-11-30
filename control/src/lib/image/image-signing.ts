@@ -9,6 +9,7 @@ import {
 } from "$lib/protocol/protocol-contract.ts";
 import { assembleImage, encodeImageHeader } from "./image-format.ts";
 import { formatHex } from "$lib/utils/hex.ts";
+import defaultOperatorKeyPem from "../../../../firmware/protocol/default_operator_key.pem?raw";
 
 /** Public key of the default pair, whose private key is firmware/protocol/default_operator_key.pem. */
 export const DEFAULT_OPERATOR_PUBLIC_KEY =
@@ -117,6 +118,18 @@ export async function importOperatorPrivateKey(pemText: string): Promise<Operato
     return { valid: false, message: "La clave privada no es una clave Ed25519." };
   }
   return { valid: true, key: await signingKeyOf(privateKey) };
+}
+
+/**
+ * The default pair of the repository, which the panel carries so that the operator can sign on the
+ * bench without a file. Its private key is public (ADR 0012).
+ */
+export async function importDefaultOperatorKey(): Promise<OperatorSigningKey> {
+  const result = await importOperatorPrivateKey(defaultOperatorKeyPem);
+  if (!result.valid) {
+    throw new Error(result.message);
+  }
+  return result.key;
 }
 
 export async function generateOperatorKeyPair(): Promise<GeneratedOperatorKeyPair> {

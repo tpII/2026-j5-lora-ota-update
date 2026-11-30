@@ -6,15 +6,7 @@
 using namespace firmware;
 
 static AnnouncedState announcedVersion(uint32_t version) {
-  AnnouncedState state{};
-  state.modelKnown = true;
-  state.model = BoardModel::HeltecV43;
-  state.lastFault = VmFault::EndOfProgram;
-  state.vmFailing = true;
-  state.version = version;
-  state.available = version + 1;
-  state.transmitted = 42;
-  return state;
+  return AnnouncedState{version, version + 1};
 }
 
 J5_HOST_TEST(testNeighborTableHello) {
@@ -25,23 +17,21 @@ J5_HOST_TEST(testNeighborTableHello) {
   const Neighbor &neighbor = *table.neighbors(1000).begin();
   CHECK(neighbor.id == 0x3A7F && neighbor.rssi == -71.5f && neighbor.snr == 6.25f);
   CHECK(neighbor.lastHeardMillis == 1000);
-  CHECK(neighbor.announced.modelKnown && neighbor.announced.model == BoardModel::HeltecV43);
+  CHECK(neighbor.helloHeard);
   CHECK(neighbor.announced.version == 7 && neighbor.announced.available == 8);
-  CHECK(neighbor.announced.lastFault == VmFault::EndOfProgram && neighbor.announced.vmFailing);
-  CHECK(neighbor.announced.transmitted == 42);
 
   // Any other frame refreshes the link quality and keeps the announced state.
   table.recordFrame(0x3A7F, -80.0f, -2.5f, 2000);
   const NeighborList refreshed = table.neighbors(2000);
   CHECK(refreshed.size() == 1 && refreshed.begin()->rssi == -80.0f);
   CHECK(refreshed.begin()->lastHeardMillis == 2000 && refreshed.begin()->announced.version == 7);
+  CHECK(refreshed.begin()->helloHeard);
 
   // A neighbor heard only through other frames has announced nothing yet.
   table.recordFrame(0x00F4, -90.0f, 1.0f, 2500);
   const NeighborList both = table.neighbors(2500);
   const Neighbor &silent = both.begin()[1];
-  CHECK(both.size() == 2 && silent.id == 0x00F4 && !silent.announced.modelKnown);
-  CHECK(silent.announced.version == 0 && silent.announced.lastFault == VmFault::None);
+  CHECK(both.size() == 2 && silent.id == 0x00F4 && !silent.helloHeard);
 }
 
 J5_HOST_TEST(testNeighborTableExpiry) {

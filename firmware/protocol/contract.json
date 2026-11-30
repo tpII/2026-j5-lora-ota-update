@@ -1,7 +1,7 @@
 {
   "versions": {
-    "frameProtocol": 3,
-    "consoleContract": 3
+    "frameProtocol": 4,
+    "consoleContract": 4
   },
   "nodeIdentifiers": {
     "broadcast": "0xFFFF",
@@ -13,7 +13,6 @@
     "tagSize": 8,
     "maximumFrameSize": 255,
     "trackedSources": 16,
-    "trackedSourceExpiryMilliseconds": 60000,
     "headerOffsets": {
       "type": 0,
       "source": 1,
@@ -25,7 +24,8 @@
       { "name": "hello", "code": "0x01" },
       { "name": "echo_request", "code": "0x02" },
       { "name": "echo_reply", "code": "0x03" },
-      { "name": "relayed_hello", "code": "0x04" },
+      { "name": "status_request", "code": "0x04" },
+      { "name": "status_reply", "code": "0x05" },
       { "name": "test", "code": "0x10" },
       { "name": "fragment", "code": "0x20" },
       { "name": "report", "code": "0x21" }
@@ -64,6 +64,13 @@
     }
   ],
   "hello": {
+    "size": 8,
+    "offsets": {
+      "version": 0,
+      "available": 4
+    }
+  },
+  "nodeState": {
     "fixedSize": 15,
     "neighborSize": 4,
     "maximumNeighbors": 16,
@@ -83,11 +90,22 @@
     "vmStatus": {
       "faultMask": "0x07",
       "failingBit": "0x08"
-    },
-    "relay": {
-      "maximumDelayTimesOnAir": 4,
-      "pendingCopies": 4
     }
+  },
+  "status": {
+    "fixedSize": 7,
+    "routeEntrySize": 2,
+    "maximumRouteLength": 8,
+    "offsets": {
+      "number": 0,
+      "requester": 2,
+      "node": 4,
+      "routeLength": 6
+    },
+    "relayDelayTimesOnAir": 4,
+    "replyDelayTimesOnAirPerNeighbor": 8,
+    "rememberedRequests": 8,
+    "pendingFrames": 8
   },
   "echo": {
     "replyFieldsSize": 4,
@@ -322,6 +340,17 @@
         ]
       },
       {
+        "name": "status_request",
+        "usage": "status_request [<id> [<via> ...]]",
+        "forms": [
+          {
+            "action": "requestStatus",
+            "arguments": [0, "statusRequestArguments"],
+            "preconditions": ["rejectedDuringRun", "rejectedDuringEcho", "needsRadio"]
+          }
+        ]
+      },
+      {
         "name": "run",
         "usage": "run <count> <size> <interval_ms> | run stop",
         "forms": [
@@ -415,10 +444,11 @@
       "neighbor",
       "tx",
       "hello",
-      "relayed_hello",
       "echo_served",
       "echo",
       "echo_lost",
+      "status_reply",
+      "status_lost",
       "run_start",
       "run_done",
       "test_rx",
@@ -444,7 +474,7 @@
     "lnaModes": ["on", "bypass"],
     "imageArrivals": ["console", "radio"],
     "burstCauses": ["load", "complete", "hello", "report"],
-    "activationCauses": ["console", "hello", "relayed_hello", "neighbor"],
+    "activationCauses": ["console", "hello", "neighbor"],
     "imageRejectionReasons": ["format", "signature", "program"],
     "dropReasons": ["crc", "short", "tag", "type", "body"],
     "errorReasons": [

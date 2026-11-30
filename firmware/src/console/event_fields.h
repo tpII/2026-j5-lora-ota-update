@@ -16,6 +16,8 @@ double roundToDecimals(double value, int decimals);
 void setNodeId(JsonObject object, const char *key, uint16_t id);
 // The same for a field that may name no node: null for NO_NODE_ID.
 void setOptionalNodeId(JsonObject object, const char *key, uint16_t id);
+// Adds a node identifier, written the same way, at the end of the array.
+void addNodeId(JsonArray array, uint16_t id);
 
 // An RSSI in dBm with RSSI_DECIMALS and an SNR in dB with SNR_DECIMALS (docs/protocol/console.md).
 void setRssi(JsonObject object, const char *key, float rssi);

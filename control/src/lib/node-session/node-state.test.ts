@@ -74,20 +74,12 @@ describe("applyConsoleEvent with a session of node 3A7F", () => {
     expect(state.neighbors).toHaveLength(1);
     expect(state.neighbors[0]).toEqual({
       id: "5C21",
-      model: "V2",
       version: 0,
       availableVersion: 0,
-      vmFault: null,
-      vmFailing: false,
-      transmitted: 4,
       rssi: -47,
       snr: 9.5,
       frequencyError: -1220,
       lastHeardHostTime: BOOT_HOST_TIME + 15013 - 2063,
-      reportedNeighbors: [
-        { id: "3A7F", rssi: -46, snr: 9.5 },
-        { id: "9B04", rssi: -101, snr: -7.25 },
-      ],
       helloCount: 1,
     });
   });
@@ -194,17 +186,19 @@ describe("applyConsoleEvent with a session of node 3A7F", () => {
     expect(before).toEqual(snapshot);
   });
 
-  it("keeps a neighbor that has not announced its model", () => {
+  it("keeps a neighbor that has not announced its versions", () => {
     const after = replay(
       readFixtureEvents(
-        '{"t":15100,"ev":"neighbor","id":"00F4","model":null,"version":0,"available":0,"vm_fault":null,"vm_failing":false,"tx":0,"rssi":-90,"snr":1,"age":1500}',
+        '{"t":15100,"ev":"neighbor","id":"00F4","version":null,"available":null,"rssi":-90,"snr":1,"age":1500}',
         BOOT_HOST_TIME,
       ),
       state,
     );
-    expect(after.neighbors.map((neighbor) => [neighbor.id, neighbor.model])).toEqual([
-      ["00F4", null],
-      ["5C21", "V2"],
+    expect(
+      after.neighbors.map((neighbor) => [neighbor.id, neighbor.version, neighbor.availableVersion]),
+    ).toEqual([
+      ["00F4", null, null],
+      ["5C21", 0, 0],
     ]);
   });
 });
@@ -517,8 +511,6 @@ describe("applyConsoleEvent with an update", () => {
       id: "3A7F",
       version: UPDATE_VERSION,
       availableVersion: UPDATE_VERSION,
-      vmFault: null,
-      vmFailing: false,
     });
   });
 

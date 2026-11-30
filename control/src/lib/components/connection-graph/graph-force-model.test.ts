@@ -11,9 +11,11 @@ function node(id: string): GraphNode {
     source: "neighbor",
     activeVersion: 0,
     availableVersion: 0,
+    vmStateKnown: false,
     vmFault: null,
     vmFailing: null,
     lastHeardHostTime: null,
+    route: null,
   };
 }
 

@@ -12,7 +12,7 @@
 namespace firmware {
 
 // Frames (firmware/protocol/test-vectors/frame.json), authenticated with the network key "bichofeo"
-// and the protocol version 3; the generator checks each tag with the HMAC-SHA256 of Node.
+// and the protocol version 4; the generator checks each tag with the HMAC-SHA256 of Node.
 constexpr const char *FRAME_VECTOR_NETWORK_KEY = "bichofeo";
 
 struct FrameVector {
@@ -35,7 +35,7 @@ constexpr FrameVector FRAME_VECTORS[] = {
         7,
         513,
         "2a00",
-        "027f3a2b1a0701022a0068bfe6667bd0fc1a",
+        "027f3a2b1a0701022a0065a127a5ca9ebae1",
     },
     {
         "broadcast with an empty body",
@@ -45,20 +45,30 @@ constexpr FrameVector FRAME_VECTORS[] = {
         255,
         65535,
         "",
-        "01f400ffffffffff6ef46613fd59e4c7",
+        "01f400ffffffffff0b909f572fb7eff7",
     },
     {
-        "relayed hello with the header of its origin",
+        "status request that one node relayed",
         0x04,
         0x5C21,
         0xFFFF,
         12,
         40,
-        "010000000000000000000000000000",
-        "04215cffff0c28000100000000000000000000000000008523ced0a1648406",
+        "02017f3affff01215c",
+        "04215cffff0c280002017f3affff01215c6e0a1783494e20b6",
+    },
+    {
+        "status reply of a node two hops away",
+        0x05,
+        0x1A2B,
+        0x5C21,
+        3,
+        7,
+        "02017f3a2b1a01215c020000000000000000000000000000",
+        "052b1a215c03070002017f3a2b1a01215c020000000000000000000000000000f6ecc8bf14e1794a",
     },
 };
-constexpr size_t FRAME_VECTOR_COUNT = 3;
+constexpr size_t FRAME_VECTOR_COUNT = 4;
 
 // Signed image (firmware/protocol/test-vectors/signed-image.json), signed with
 // firmware/protocol/default_operator_key.pem.
@@ -754,6 +764,24 @@ constexpr ConsoleCommandLineVector CONSOLE_COMMAND_LINE_VECTORS[] = {
         "echo FFFE 239",
     },
     {
+        "STATUS_REQUEST_COMMAND",
+        false,
+        BoardModel::HeltecV2,
+        "status_request",
+    },
+    {
+        "buildStatusRequestCommand",
+        false,
+        BoardModel::HeltecV2,
+        "status_request 3A7F",
+    },
+    {
+        "buildStatusRequestCommand",
+        false,
+        BoardModel::HeltecV2,
+        "status_request FFFE 00A1 00A2 00A3 00A4 00A5 00A6 00A7 00A8",
+    },
+    {
         "buildRunCommand",
         false,
         BoardModel::HeltecV2,
@@ -890,7 +918,7 @@ constexpr ConsoleCommandLineVector CONSOLE_COMMAND_LINE_VECTORS[] = {
         "program",
     },
 };
-constexpr size_t CONSOLE_COMMAND_LINE_VECTOR_COUNT = 31;
+constexpr size_t CONSOLE_COMMAND_LINE_VECTOR_COUNT = 34;
 
 } // namespace firmware
 

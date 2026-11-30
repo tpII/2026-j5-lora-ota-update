@@ -1,18 +1,19 @@
 /**
  * A node simulated for the tests and for the simulation build of the panel (src/simulation.ts):
  * it answers console commands with the lines the firmware writes (docs/protocol/console.md, with
- * the command table of the contract, CONSOLE_COMMANDS) and exchanges HELLO, RELAYED_HELLO, ECHO,
- * TEST, FRAGMENT and REPORT frames with the other nodes of its SimulatedNetwork. Each frame takes
- * its time on air on the TimeSource of the network: a ManualTimeSource in the tests, the system
- * clock in the simulation build.
+ * the command table of the contract, CONSOLE_COMMANDS) and exchanges HELLO, ECHO, STATUS_REQUEST,
+ * STATUS_REPLY, TEST, FRAGMENT and REPORT frames with the other nodes of its SimulatedNetwork. Each
+ * frame takes its time on air on the TimeSource of the network: a ManualTimeSource in the tests,
+ * the system clock in the simulation build.
  *
  * Simplifications against the firmware: a frame reaches every node of the network that hears its
  * sender on the same frequency and modulation, with the link quality that the behavior of the
- * receiver gives; only HELLO and RELAYED_HELLO frames go through a duplicate filter; a copy waits
- * half the longest relay wait, so the tests stay deterministic, and a burst does not postpone it;
- * a receiver checks the format and the program of an image it completes over the radio but not
- * its signature, since the network carries the verified bytes of its sender; and the detail of an
- * image rejected for its format is only "format".
+ * receiver gives, and no two frames collide; no frame goes through a duplicate filter; the request
+ * numbers of a node count from 1 instead of from a random value; a broadcast status request and
+ * its replies wait half the longest random wait, so the tests stay deterministic, and a burst does
+ * not postpone them; a receiver checks the format and the program of an image it completes over
+ * the radio but not its signature, since the network carries the verified bytes of its sender; and
+ * the detail of an image rejected for its format is only "format".
  */
 import type {
   ActivationCause,
@@ -54,10 +55,9 @@ import {
   FRONT_END_GAIN_STEPS,
   FREQUENCY_DECIMALS,
   IMAGE_FORMAT_DEFECTS,
-  HELLO_FIXED_SIZE,
   HELLO_JITTER_MILLISECONDS,
-  HELLO_NEIGHBOR_SIZE,
   HELLO_PERIOD_MILLISECONDS,
+  HELLO_SIZE,
   LNA_MODES,
   LOW_NOISE_AMPLIFIER_BOARD_MODELS,
   MAXIMUM_CODING_RATE_DENOMINATOR,
@@ -69,6 +69,7 @@ import {
   MAXIMUM_NEIGHBORS,
   MAXIMUM_PREAMBLE_LENGTH,
   MAXIMUM_PRESENCE_HOLD_SECONDS,
+  MAXIMUM_ROUTE_LENGTH,
   MAXIMUM_RUN_COUNT,
   MAXIMUM_RUN_INTERVAL_MILLISECONDS,
   MAXIMUM_SPREADING_FACTOR,
@@ -86,11 +87,13 @@ import {
   MINIMUM_SYNC_WORD,
   MINIMUM_TEST_SIZE,
   NODE_ID_HEXADECIMAL_DIGITS,
+  NODE_STATE_FIXED_SIZE,
+  NODE_STATE_NEIGHBOR_SIZE,
   NO_NODE_IDENTIFIER,
   PACKET_DELIVERY_RATIO_DECIMALS,
   REGISTER_VALUE_DETAIL,
-  RELAY_DELAY_TIMES_ON_AIR,
   REPORT_FIXED_SIZE,
+  RESPONSE_MARGIN_MILLISECONDS,
   RSSI_DECIMALS,
   SNR_DECIMALS,
   TRANSFER_MARGIN_MILLISECONDS,
@@ -101,6 +104,11 @@ import {
   echoLossDeadlineMilliseconds,
   isNeighborExpired,
   runReceptionDeadlineMilliseconds,
+  STATUS_FIXED_SIZE,
+  STATUS_ROUTE_ENTRY_SIZE,
+  STATUS_RELAY_DELAY_TIMES_ON_AIR,
+  STATUS_REPLY_DELAY_TIMES_ON_AIR,
+  STATUS_REMEMBERED_REQUESTS,
 } from "$lib/protocol/protocol-contract.ts";
 import {
   FREQUENCY_AND_MODULATION_FIELDS,
@@ -162,36 +170,56 @@ export interface SimulatedNodeBehavior {
   readonly operatorPublicKey?: string;
 }
 
-/** What a HELLO announces about its sender (docs/protocol/frame.md). */
-export interface AnnouncedState {
-  readonly model: BoardModel | null;
+/** What a HELLO announces about its sender (docs/protocol/frame.md): its versions and no more. */
+export interface AnnouncedVersions {
   readonly version: number;
   readonly available: number;
+}
+
+/** The state of a node as its STATUS_REPLY carries it (docs/protocol/frame.md). */
+export interface SimulatedNodeState extends AnnouncedVersions {
+  readonly model: BoardModel | null;
   readonly vmFault: VmFault | null;
+  /** The program faulted since the last HELLO of the node. */
   readonly vmFailing: boolean;
   readonly transmitted: number;
 }
 
-export interface HelloNeighborEntry {
+/** How the node of a STATUS_REPLY hears one of its neighbors. */
+export interface StateNeighborEntry {
   readonly id: NodeIdentifier;
-  /** RSSI in whole dBm and SNR in quarters of a dB, as the HELLO body carries them. */
+  /** RSSI in whole dBm and SNR in quarters of a dB, as the state carries them. */
   readonly rssi: number;
   readonly snr: number;
 }
 
-/** The body of a frame, decoded. A RELAYED_HELLO carries the body of the HELLO it copies. */
+/** The body of a frame, decoded. */
 export type SimulatedFrameBody =
-  | {
-      readonly type: "hello";
-      readonly announced: AnnouncedState;
-      readonly neighbors: readonly HelloNeighborEntry[];
-    }
-  | {
-      readonly type: "relayed_hello";
-      readonly announced: AnnouncedState;
-      readonly neighbors: readonly HelloNeighborEntry[];
-    }
+  | ({ readonly type: "hello" } & AnnouncedVersions)
   | { readonly type: "echo_request"; readonly number: number; readonly size: number }
+  | {
+      readonly type: "status_request";
+      readonly number: number;
+      readonly requester: NodeIdentifier;
+      /** The node that must answer, or BROADCAST_IDENTIFIER for every node. */
+      readonly node: NodeIdentifier;
+      /**
+       * In a broadcast request, the nodes that relayed it so far; in a directed one, the nodes
+       * that must relay it. Both in order from the requester.
+       */
+      readonly route: readonly NodeIdentifier[];
+    }
+  | {
+      readonly type: "status_reply";
+      readonly number: number;
+      readonly requester: NodeIdentifier;
+      /** The node that answers. */
+      readonly node: NodeIdentifier;
+      /** The nodes between the requester and `node`, in order from the requester. */
+      readonly route: readonly NodeIdentifier[];
+      readonly state: SimulatedNodeState;
+      readonly neighbors: readonly StateNeighborEntry[];
+    }
   | {
       readonly type: "echo_reply";
       readonly number: number;
@@ -224,10 +252,7 @@ export type SimulatedFrameBody =
       readonly missing: readonly number[];
     };
 
-/**
- * A frame on the air: its header, the channel it was sent on and its body. A RELAYED_HELLO keeps
- * the source, epoch and sequence of the HELLO it copies.
- */
+/** A frame on the air: its header, the channel it was sent on and its body. */
 export interface SimulatedFrame {
   readonly source: NodeIdentifier;
   readonly epoch: number;
@@ -322,6 +347,8 @@ export class SimulatedNetwork {
   readonly timeSource: TimeSource;
   /** Whether `receiver` hears `sender`; without it, every node hears every other. */
   hears: ((sender: SimulatedNode, receiver: SimulatedNode) => boolean) | null = null;
+  /** Hears every frame that ends on the air, as a node outside the network would. */
+  observer: ((sender: SimulatedNode, frame: SimulatedFrame) => void) | null = null;
   readonly #nodes = new Set<SimulatedNode>();
   /** Calls scheduled that end in work, such as a frame on the air or a deadline. */
   #scheduledWork = 0;
@@ -347,6 +374,7 @@ export class SimulatedNetwork {
         node.receiveFrame(frame);
       }
     }
+    this.observer?.(sender, frame);
   }
 
   /**
@@ -411,7 +439,8 @@ const MAXIMUM_PROGRAM_BLOCKS = 1000;
 
 interface Neighbor {
   readonly id: NodeIdentifier;
-  announced: AnnouncedState | null;
+  /** Null until the node hears a HELLO of the neighbor. */
+  announced: AnnouncedVersions | null;
   rssi: number;
   snr: number;
   lastHeardHostTime: number;
@@ -428,12 +457,6 @@ interface QueuedTransmission {
   readonly onEnd?: (frame: SimulatedFrame, endHostTime: number) => void;
   /** Sequence of a frame sent again with `resend`. */
   readonly sequence?: number;
-  /** Header of the HELLO that a RELAYED_HELLO copies. */
-  readonly origin?: {
-    readonly source: NodeIdentifier;
-    readonly epoch: number;
-    readonly sequence: number;
-  };
 }
 
 interface Burst {
@@ -491,6 +514,14 @@ interface ReceiverRun {
   readonly first: number;
   last: number;
   cancelDeadline: () => void;
+}
+
+/** The directed status request of the node that waits for its reply. */
+interface PendingStatusRequest {
+  readonly node: NodeIdentifier;
+  readonly number: number;
+  startHostTime: number | null;
+  cancelTimeout: () => void;
 }
 
 interface PendingEcho {
@@ -582,6 +613,7 @@ export class SimulatedNode implements NodePort {
     resetRadio: (node) => node.#executeRadioReset(),
     changeRadio: (node, invocation) => node.#executeRadioChange(invocation),
     requestEcho: (node, invocation) => node.#executeEcho(invocation),
+    requestStatus: (node, invocation) => node.#executeStatusRequest(invocation),
     stopRun: (node, invocation) => node.#executeRunStop(invocation),
     startRun: (node, invocation) => node.#executeRun(invocation),
     enableWireless: (node) => node.#setWirelessEnabled(true),
@@ -614,10 +646,6 @@ export class SimulatedNode implements NodePort {
   #commandChain: Promise<void> = Promise.resolve();
   // Transmission
   readonly #queue: QueuedTransmission[] = [];
-  /** Epoch and sequence of the last HELLO or RELAYED_HELLO accepted from each source. */
-  readonly #lastHelloOf = new Map<NodeIdentifier, { epoch: number; sequence: number }>();
-  /** Cancels the wait of the copy of each source that waits to be relayed. */
-  readonly #pendingRelays = new Map<NodeIdentifier, () => void>();
   #transmitting = false;
   #pumpScheduled = false;
   #sequence = 0;
@@ -638,6 +666,11 @@ export class SimulatedNode implements NodePort {
   // Echo and runs
   #echoCounter = 0;
   #pendingEcho: PendingEcho | null = null;
+  // Status requests
+  #statusRequestCounter = 0;
+  #pendingStatusRequest: PendingStatusRequest | null = null;
+  /** The last broadcast requests relayed, as "requester:number", oldest first. */
+  readonly #rememberedStatusRequests: string[] = [];
   #runCounter = 0;
   #senderRun: SenderRun | null = null;
   readonly #receiverRuns = new Map<NodeIdentifier, ReceiverRun>();
@@ -760,17 +793,16 @@ export class SimulatedNode implements NodePort {
       type: "hello",
       build: () => {
         this.#helloQueued = false;
-        const neighbors = this.#currentNeighbors().map((neighbor) => ({
-          id: neighbor.id,
-          rssi: Math.round(neighbor.rssi),
-          snr: Math.round(neighbor.snr * 4) / 4,
-        }));
-        const announced = this.#announcedState();
-        // The failing bit covers the interval up to this HELLO; the next one starts clean.
+        // The failing bit of the state covers the interval up to this HELLO; the next one starts
+        // clean.
         this.#faultedSinceHello = false;
         return {
           destination: BROADCAST_IDENTIFIER,
-          body: { type: "hello", announced, neighbors },
+          body: {
+            type: "hello",
+            version: this.#activeVersion,
+            available: this.#availableVersion,
+          },
         };
       },
     });
@@ -803,43 +835,27 @@ export class SimulatedNode implements NodePort {
         return;
       }
     }
-    if (body.type === "hello" || body.type === "relayed_hello") {
-      // The copies of its own HELLO messages come back relayed.
-      if (frame.source === this.identifier) {
-        return;
-      }
-      if (!this.#acceptHelloIfNew(frame)) {
-        this.#emit("duplicate", {
-          src: frame.source,
-          epoch: frame.epoch,
-          seq: frame.sequence,
-          type: body.type,
-        });
-        return;
-      }
-    }
     const quality = (this.behavior.hearing ?? defaultHearing)(frame);
     this.#receivedCount += 1;
-    if (body.type !== "relayed_hello") {
-      this.#recordFrame(frame.source, quality);
-    }
+    this.#recordFrame(frame.source, quality);
     if (frame.destination !== this.identifier && frame.destination !== BROADCAST_IDENTIFIER) {
       return;
     }
     switch (body.type) {
       case "hello":
         this.#receiveHello(frame, body, quality);
-        this.#offerRelay(frame, body);
-        break;
-      case "relayed_hello":
-        this.#receiveRelayedHello(frame, body);
-        this.#offerRelay(frame, body);
         break;
       case "echo_request":
         this.#receiveEchoRequest(frame, body, quality);
         break;
       case "echo_reply":
         this.#receiveEchoReply(frame, body, quality);
+        break;
+      case "status_request":
+        this.#receiveStatusRequest(frame, body);
+        break;
+      case "status_reply":
+        this.#receiveStatusReply(frame, body);
         break;
       case "test":
         this.#receiveTestPacket(frame, body, quality);
@@ -905,6 +921,10 @@ export class SimulatedNode implements NodePort {
     const words = commandWordsOf(line);
     const word = words[0] ?? "";
     const command = findConsoleCommand(word);
+    // An event of the node that the serial port returned to it has no answer.
+    if (word.startsWith("{")) {
+      return;
+    }
     if (line.length > lineCapacityOf(line)) {
       this.#emitError(word.slice(0, ERROR_COMMAND_WORD_LENGTH), "line_too_long");
       return;
@@ -974,15 +994,10 @@ export class SimulatedNode implements NodePort {
     this.#emitTransfer();
     const now = this.#timeSource.now();
     for (const neighbor of this.#currentNeighbors()) {
-      const announced = neighbor.announced;
       this.#emit("neighbor", {
         id: neighbor.id,
-        model: announced?.model ?? null,
-        version: announced?.version ?? 0,
-        available: announced?.available ?? 0,
-        vm_fault: announced?.vmFault ?? null,
-        vm_failing: announced?.vmFailing ?? false,
-        tx: announced?.transmitted ?? 0,
+        version: neighbor.announced?.version ?? null,
+        available: neighbor.announced?.available ?? null,
         ...this.#linkFields(neighbor),
         age: Math.round(now - neighbor.lastHeardHostTime),
       });
@@ -1066,6 +1081,89 @@ export class SimulatedNode implements NodePort {
           this.#pendingEcho = null;
           this.#emit("echo_lost", { dst: destination, n: echo.number, size, timeout });
           this.#emitLine(`echo ${destination} lost`);
+        }, timeout);
+      },
+    });
+  }
+
+  #executeStatusRequest(invocation: CommandInvocation): void {
+    const digits = new RegExp(`^[0-9a-fA-F]{1,${NODE_ID_HEXADECIMAL_DIGITS}}$`);
+    const identifiers = invocation.arguments.map((text) =>
+      digits.test(text) ? formatNodeIdentifier(Number.parseInt(text, 16)) : null,
+    );
+    const reserved: readonly (string | null)[] = [
+      null,
+      NO_NODE_IDENTIFIER,
+      BROADCAST_IDENTIFIER,
+      this.identifier,
+    ];
+    if (
+      identifiers.some((identifier) => reserved.includes(identifier)) ||
+      new Set(identifiers).size !== identifiers.length
+    ) {
+      invocation.reject("usage", "ids of other nodes, each of them once");
+      return;
+    }
+    const [node, ...route] = identifiers as NodeIdentifier[];
+    if (node !== undefined && this.#pendingStatusRequest !== null) {
+      invocation.reject("busy", "status request pending");
+      return;
+    }
+    if (this.#holdSeconds !== null) {
+      invocation.reject("busy", "presence off");
+      return;
+    }
+    this.#statusRequestCounter = (this.#statusRequestCounter + 1) % 65_536;
+    const number = this.#statusRequestCounter;
+    if (node === undefined) {
+      this.#enqueue({
+        type: "status_request",
+        build: () => ({
+          destination: BROADCAST_IDENTIFIER,
+          body: {
+            type: "status_request",
+            number,
+            requester: this.identifier,
+            node: BROADCAST_IDENTIFIER,
+            route: [],
+          },
+        }),
+      });
+      return;
+    }
+    const request: PendingStatusRequest = {
+      node,
+      number,
+      startHostTime: null,
+      cancelTimeout: () => {},
+    };
+    this.#pendingStatusRequest = request;
+    const hops = route.length + 1;
+    this.#enqueue({
+      type: "status_request",
+      build: () => ({
+        destination: route[0] ?? node,
+        body: { type: "status_request", number, requester: this.identifier, node, route },
+      }),
+      onStart: (frame, startHostTime) => {
+        request.startHostTime = startHostTime;
+        // Each hop takes the request one way and the largest reply the other, plus the margin.
+        const largestReply =
+          statusBodyLength(route) +
+          NODE_STATE_FIXED_SIZE +
+          MAXIMUM_NEIGHBORS * NODE_STATE_NEIGHBOR_SIZE;
+        const timeout =
+          hops *
+          (Math.ceil(this.#timeOnAirMicroseconds(frame) / 1000) +
+            Math.ceil(this.#timeOnAirOfBody(largestReply)) +
+            RESPONSE_MARGIN_MILLISECONDS);
+        request.cancelTimeout = this.network.schedule(() => {
+          if (this.#pendingStatusRequest !== request) {
+            return;
+          }
+          this.#pendingStatusRequest = null;
+          this.#emit("status_lost", { dst: node, n: number, hops, timeout });
+          this.#emitLine(`status ${node} lost`);
         }, timeout);
       },
     });
@@ -1524,13 +1622,13 @@ export class SimulatedNode implements NodePort {
     destination: NodeIdentifier,
     body: SimulatedFrameBody,
   ): void {
-    if (transmission.sequence === undefined && transmission.origin === undefined) {
+    if (transmission.sequence === undefined) {
       this.#sequence += 1;
     }
     const frame: SimulatedFrame = {
-      source: transmission.origin?.source ?? this.identifier,
-      epoch: transmission.origin?.epoch ?? this.#epoch,
-      sequence: transmission.origin?.sequence ?? transmission.sequence ?? this.#sequence,
+      source: this.identifier,
+      epoch: this.#epoch,
+      sequence: transmission.sequence ?? this.#sequence,
       destination,
       channel: {
         freq: this.#radio.freq,
@@ -1558,7 +1656,6 @@ export class SimulatedNode implements NodePort {
         toa: timeOnAir,
         toa_calc: timeOnAir,
         ...transmissionFields(body),
-        ...(body.type === "relayed_hello" ? { src: frame.source } : {}),
       });
       this.network.broadcast(this, frame);
       transmission.onEnd?.(frame, endHostTime);
@@ -1591,7 +1688,7 @@ export class SimulatedNode implements NodePort {
   // -------------------------------------------------------------------------------------------
   // Presence and neighbors
 
-  #announcedState(): AnnouncedState {
+  #nodeState(): SimulatedNodeState {
     return {
       model: this.model,
       version: this.#activeVersion,
@@ -1649,23 +1746,18 @@ export class SimulatedNode implements NodePort {
     quality: LinkQuality,
   ): void {
     const neighbor = this.#neighbors.get(frame.source);
+    const announced: AnnouncedVersions = { version: body.version, available: body.available };
     if (neighbor !== undefined) {
-      neighbor.announced = body.announced;
+      neighbor.announced = announced;
     }
-    const announced = body.announced;
     this.#emit("hello", {
       src: frame.source,
       epoch: frame.epoch,
       seq: frame.sequence,
-      model: announced.model,
       version: announced.version,
       available: announced.available,
-      vm_fault: announced.vmFault,
-      vm_failing: announced.vmFailing,
-      tx: announced.transmitted,
       ...this.#linkFields(quality),
       ferr: Math.round(quality.frequencyError),
-      neighbors: body.neighbors.map((entry) => ({ ...entry })),
     });
     this.#emitLine(`hello ${frame.source} ${Math.round(quality.rssi)} dBm`);
     if (
@@ -1683,15 +1775,127 @@ export class SimulatedNode implements NodePort {
     }
   }
 
-  #receiveRelayedHello(
-    frame: SimulatedFrame,
-    body: Extract<SimulatedFrameBody, { type: "relayed_hello" }>,
+  // -------------------------------------------------------------------------------------------
+  // Status requests
+
+  /**
+   * Queues a STATUS_REQUEST or STATUS_REPLY of another node, or the reply of this one, after
+   * `delayMilliseconds`. A node that is suspended when the frame would leave drops it.
+   */
+  #sendStatusFrame(
+    destination: NodeIdentifier,
+    body: Extract<SimulatedFrameBody, { type: "status_request" | "status_reply" }>,
+    delayMilliseconds: number,
   ): void {
-    const announced = body.announced;
-    this.#emit("relayed_hello", {
-      src: frame.source,
-      epoch: frame.epoch,
-      seq: frame.sequence,
+    this.network.schedule(() => {
+      this.#enqueue({
+        type: body.type,
+        build: () => (this.#isSuspended() ? null : { destination, body }),
+      });
+    }, delayMilliseconds);
+  }
+
+  /** The reply of this node to a request that reached it through `route`. */
+  #statusReplyTo(
+    request: Extract<SimulatedFrameBody, { type: "status_request" }>,
+  ): Extract<SimulatedFrameBody, { type: "status_reply" }> {
+    return {
+      type: "status_reply",
+      number: request.number,
+      requester: request.requester,
+      node: this.identifier,
+      route: request.route,
+      state: this.#nodeState(),
+      neighbors: this.#currentNeighbors().map((neighbor) => ({
+        id: neighbor.id,
+        rssi: Math.round(neighbor.rssi),
+        snr: Math.round(neighbor.snr * 4) / 4,
+      })),
+    };
+  }
+
+  #receiveStatusRequest(
+    frame: SimulatedFrame,
+    body: Extract<SimulatedFrameBody, { type: "status_request" }>,
+  ): void {
+    const broadcast = frame.destination === BROADCAST_IDENTIFIER;
+    if (
+      body.requester === this.identifier ||
+      broadcast !== (body.node === BROADCAST_IDENTIFIER) ||
+      this.#isSuspended()
+    ) {
+      return;
+    }
+    // A reply goes back to the node before this one in the route, or to the requester.
+    const previous = body.route.at(-1) ?? body.requester;
+    if (!broadcast) {
+      if (body.node === this.identifier) {
+        this.#sendStatusFrame(previous, this.#statusReplyTo(body), 0);
+        return;
+      }
+      const position = body.route.indexOf(this.identifier);
+      if (position !== -1) {
+        this.#sendStatusFrame(body.route[position + 1] ?? body.node, body, 0);
+      }
+      return;
+    }
+    const key = `${body.requester}:${body.number}`;
+    if (body.route.includes(this.identifier) || this.#rememberedStatusRequests.includes(key)) {
+      return;
+    }
+    this.#rememberedStatusRequests.push(key);
+    if (this.#rememberedStatusRequests.length > STATUS_REMEMBERED_REQUESTS) {
+      this.#rememberedStatusRequests.shift();
+    }
+    // Every node answers, the neighbors of the requester included: a HELLO carries only versions.
+    const reply = this.#statusReplyTo(body);
+    const contenders = reply.neighbors.length + 1;
+    const replyWindow =
+      STATUS_REPLY_DELAY_TIMES_ON_AIR * contenders * this.#timeOnAirOfBody(bodyLengthOf(reply));
+    this.#sendStatusFrame(previous, reply, replyWindow / 2);
+    if (body.route.length < MAXIMUM_ROUTE_LENGTH) {
+      const longestRequest = STATUS_FIXED_SIZE + MAXIMUM_ROUTE_LENGTH * STATUS_ROUTE_ENTRY_SIZE;
+      const window = STATUS_RELAY_DELAY_TIMES_ON_AIR * this.#timeOnAirOfBody(longestRequest);
+      this.#sendStatusFrame(
+        BROADCAST_IDENTIFIER,
+        { ...body, route: [...body.route, this.identifier] },
+        window / 2,
+      );
+    }
+  }
+
+  #receiveStatusReply(
+    frame: SimulatedFrame,
+    body: Extract<SimulatedFrameBody, { type: "status_reply" }>,
+  ): void {
+    if (frame.destination !== this.identifier) {
+      return;
+    }
+    if (body.requester !== this.identifier) {
+      const position = body.route.indexOf(this.identifier);
+      if (position !== -1 && !this.#isSuspended()) {
+        this.#sendStatusFrame(position === 0 ? body.requester : body.route[position - 1]!, body, 0);
+      }
+      return;
+    }
+    const request = this.#pendingStatusRequest;
+    let roundTrip: number | null = null;
+    if (
+      request !== null &&
+      request.startHostTime !== null &&
+      request.node === body.node &&
+      request.number === body.number
+    ) {
+      request.cancelTimeout();
+      this.#pendingStatusRequest = null;
+      roundTrip = Math.round((this.#timeSource.now() - request.startHostTime) * 1000);
+    }
+    const announced = body.state;
+    this.#emit("status_reply", {
+      src: body.node,
+      n: body.number,
+      route: [...body.route],
+      rtt: roundTrip,
       model: announced.model,
       version: announced.version,
       available: announced.available,
@@ -1700,70 +1904,7 @@ export class SimulatedNode implements NodePort {
       tx: announced.transmitted,
       neighbors: body.neighbors.map((entry) => ({ ...entry })),
     });
-    this.#emitLine(`hello ${frame.source} relayed`);
-    // The source does not hear this node: the copy orders the activation but starts no burst.
-    if (
-      announced.version === this.#availableVersion &&
-      this.#availableVersion > this.#activeVersion
-    ) {
-      this.#activate("relayed_hello", frame.source);
-    }
-  }
-
-  /**
-   * Whether a HELLO or RELAYED_HELLO is newer than the last one accepted from its source, as the
-   * duplicate filter of the firmware decides: epochs modulo 2^8, sequences modulo 2^16.
-   */
-  #acceptHelloIfNew(frame: SimulatedFrame): boolean {
-    const last = this.#lastHelloOf.get(frame.source);
-    if (last !== undefined) {
-      const epochDistance = (((frame.epoch - last.epoch) % 256) + 256) % 256;
-      const sequenceDistance = (((frame.sequence - last.sequence) % 65_536) + 65_536) % 65_536;
-      if (
-        epochDistance >= 128 ||
-        (epochDistance === 0 && (sequenceDistance === 0 || sequenceDistance >= 32_768))
-      ) {
-        return false;
-      }
-    }
-    this.#lastHelloOf.set(frame.source, { epoch: frame.epoch, sequence: frame.sequence });
-    return true;
-  }
-
-  /**
-   * Relays a new HELLO or RELAYED_HELLO once, as a RELAYED_HELLO with the header of the original,
-   * unless the node is suspended; a newer copy from the same source replaces the one that waits.
-   */
-  #offerRelay(
-    frame: SimulatedFrame,
-    body: Extract<SimulatedFrameBody, { type: "hello" | "relayed_hello" }>,
-  ): void {
-    if (this.#isSuspended()) {
-      return;
-    }
-    this.#pendingRelays.get(frame.source)?.();
-    const longestCopy = HELLO_FIXED_SIZE + MAXIMUM_NEIGHBORS * HELLO_NEIGHBOR_SIZE;
-    const delay = (RELAY_DELAY_TIMES_ON_AIR * this.#timeOnAirOfBody(longestCopy)) / 2;
-    const cancel = this.network.schedule(() => {
-      this.#pendingRelays.delete(frame.source);
-      this.#enqueue({
-        type: "relayed_hello",
-        origin: { source: frame.source, epoch: frame.epoch, sequence: frame.sequence },
-        // A run or a hold that started meanwhile drops the copy.
-        build: () =>
-          this.#isSuspended()
-            ? null
-            : {
-                destination: BROADCAST_IDENTIFIER,
-                body: {
-                  type: "relayed_hello",
-                  announced: body.announced,
-                  neighbors: body.neighbors,
-                },
-              },
-      });
-    }, delay);
-    this.#pendingRelays.set(frame.source, cancel);
+    this.#emitLine(`status ${body.node} ${body.route.length + 1} hops`);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -2427,11 +2568,23 @@ function reportBodyLength(fragmentCount: number): number {
   return REPORT_FIXED_SIZE + Math.ceil(fragmentCount / 8);
 }
 
+/** The fields that open a STATUS_REQUEST or a STATUS_REPLY and the route after them. */
+function statusBodyLength(route: readonly NodeIdentifier[]): number {
+  return STATUS_FIXED_SIZE + STATUS_ROUTE_ENTRY_SIZE * route.length;
+}
+
 function bodyLengthOf(body: SimulatedFrameBody): number {
   switch (body.type) {
     case "hello":
-    case "relayed_hello":
-      return HELLO_FIXED_SIZE + HELLO_NEIGHBOR_SIZE * body.neighbors.length;
+      return HELLO_SIZE;
+    case "status_request":
+      return statusBodyLength(body.route);
+    case "status_reply":
+      return (
+        statusBodyLength(body.route) +
+        NODE_STATE_FIXED_SIZE +
+        NODE_STATE_NEIGHBOR_SIZE * body.neighbors.length
+      );
     case "echo_request":
     case "echo_reply":
     case "test":

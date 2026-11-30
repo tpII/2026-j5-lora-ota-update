@@ -6,6 +6,7 @@
   import { DestinationChoice } from "$lib/state/destination-choice.svelte.ts";
   import RadioSettingsForm from "$lib/components/RadioSettingsForm.svelte";
   import RegulatoryChannelNote from "$lib/components/RegulatoryChannelNote.svelte";
+  import StatusRequestCard from "$lib/components/StatusRequestCard.svelte";
   import TargetNodeLine from "$lib/components/TargetNodeLine.svelte";
   import EchoSection from "./EchoSection.svelte";
   import NeighborSection from "./NeighborSection.svelte";
@@ -72,6 +73,8 @@
       </div>
     {/if}
   </section>
+
+  <StatusRequestCard {panel} />
 
   <NeighborSection {panel} echoDestination={echoDestination} />
 

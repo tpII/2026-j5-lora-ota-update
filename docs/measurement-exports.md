@@ -6,7 +6,7 @@ Cada exportación del panel de control queda en una carpeta propia, dentro de la
 <AAAA-MM-DD>-<prueba>-<NN>/
 ```
 
-- `<prueba>` es `power-sweep` (barrido de potencia), `capacity-test` (prueba de capacidad), `communication-test` (prueba de comunicación) o `update` (actualizaciones).
+- `<prueba>` es `power-sweep` (barrido de potencia), `capacity-test` (prueba de capacidad), `communication-test` (prueba de comunicación), `update` (actualizaciones) o `events` (los eventos del registro, sin resumen).
 - `<NN>` es un número de dos dígitos que distingue las exportaciones de un mismo día, desde `01`.
 
 ## Archivos
@@ -21,7 +21,7 @@ Cada exportación del panel de control queda en una carpeta propia, dentro de la
 
 | Campo | Descripción |
 |---|---|
-| `test` | `"power-sweep"`, `"capacity-test"`, `"communication-test"` o `"update"` |
+| `test` | `"power-sweep"`, `"capacity-test"`, `"communication-test"`, `"update"` o `"events"` |
 | `date` | Fecha y hora de la exportación, en ISO 8601 |
 | `place` | Lugar de la medición |
 | `distance_m` | Distancia entre los nodos en metros, o `null` |
@@ -150,7 +150,7 @@ La pestaña Actualización exporta una carpeta `<AAAA-MM-DD>-update-<NN>/` con l
 - `events.jsonl`: todos los eventos del registro, con el formato de arriba. Incluye los anteriores a la carga, porque M2 parte del último contador `tx` informado antes de ella.
 - `summary.csv`: una fila por receptor de cada actualización, es decir, por cada nodo del grafo salvo el nodo origen. Los valores de toda la red se repiten en cada fila de la misma actualización.
 
-Los tiempos se miden con la hora de la computadora al recibir cada evento. Un nodo anuncia una versión cuando la informa por su consola o cuando la informa un HELLO o un `neighbor` que escucha un nodo conectado.
+Los tiempos se miden con la hora de la computadora al recibir cada evento. Un nodo anuncia una versión cuando la informa por su consola o cuando la informa un HELLO, un `neighbor` o un `status_reply` que recibe un nodo conectado.
 
 ### `summary.csv` de las actualizaciones
 
@@ -178,3 +178,12 @@ Los tiempos se miden con la hora de la computadora al recibir cada evento. Un no
 | `repair_rounds` | M3: rondas de reparación, `reports` del evento `image` del receptor; vacío si el receptor no estaba conectado |
 | `observed_reports` | Reportes del receptor que vio el panel: los que envió, si estaba conectado, o los que recibieron los nodos conectados |
 | `image_fragments`, `image_duration_ms` | `fragments` y `duration` del evento `image` del receptor |
+
+## Eventos
+
+El registro de la pestaña Mediciones exporta una carpeta `<AAAA-MM-DD>-events-<NN>/` con todos los eventos del registro, sin calcular nada. Tiene dos archivos y ningún `summary.csv`:
+
+- `metadata.json`: los campos de arriba, más `commands`, con el mismo formato que en las actualizaciones; queda vacío si ese panel no envió ningún `load_image` ni `activate`.
+- `events.jsonl`: todos los eventos del registro, con el formato de arriba.
+
+Sirve en una computadora que solo escucha. En una actualización, el panel que envía `load_image` exporta las métricas, pero M3 de un receptor sale de sus eventos `report_sent` e `image`, que solo ve el panel conectado a su consola. Esa computadora exporta sus eventos y las métricas se completan después, al juntar los `events.jsonl` de todas por `host_time`. Para eso los relojes de las computadoras tienen que estar sincronizados.

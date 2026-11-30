@@ -44,6 +44,30 @@ describe("versionAnnouncementsOf", () => {
     ).toEqual([{ id: "5C21", hostTime: HOST_TIME - 2063, active: 0, available: 0 }]);
   });
 
+  it("tells the versions of the node that answered a status request", () => {
+    expect(
+      versionAnnouncementsOf(
+        "3A7F",
+        {
+          t: 1000,
+          ev: "status_reply",
+          src: "00C3",
+          n: 7,
+          route: ["5C21"],
+          rtt: null,
+          model: "V2",
+          version: 3,
+          available: 4,
+          vm_fault: null,
+          vm_failing: false,
+          tx: 12,
+          neighbors: [],
+        },
+        HOST_TIME,
+      ),
+    ).toEqual([{ id: "00C3", hostTime: HOST_TIME, active: 3, available: 4 }]);
+  });
+
   it("tells nothing with the other events", () => {
     expect(versionAnnouncementsOf("3A7F", eventOf(NODE_SESSION_LOG, "radio"), HOST_TIME)).toEqual(
       [],

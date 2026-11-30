@@ -103,7 +103,7 @@ Un programa válido nunca ejecuta ninguno de estos casos, así que no son fallas
 
 ## Fallas
 
-Una falla detiene el programa, deja el PC en la dirección de la instrucción que falló y el nodo emite `vm_fault`. El código es el valor de los bits 0 a 2 del byte `vm` del HELLO ([trama](frame.md)).
+Una falla detiene el programa, deja el PC en la dirección de la instrucción que falló y el nodo emite `vm_fault`. El código es el valor de los bits 0 a 2 del byte `vm` del estado que lleva un `STATUS_REPLY` ([trama](frame.md)).
 
 | Código | Motivo | Causa |
 |---|---|---|

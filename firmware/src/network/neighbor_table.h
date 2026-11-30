@@ -11,7 +11,8 @@ namespace firmware {
 
 struct Neighbor {
   uint16_t id;
-  AnnouncedState announced;
+  bool helloHeard;          // false while the node heard it only through other frames
+  AnnouncedState announced; // what its last HELLO announced
   float rssi;
   float snr;
   uint32_t lastHeardMillis;
@@ -32,9 +33,9 @@ private:
   size_t count_;
 };
 
-// What a node knows about the nodes it hears directly: up to MAXIMUM_NEIGHBORS, the ones that a
-// HELLO lists. Every read takes the clock reading of the caller and first removes the neighbors
-// that isNeighborExpired() finds expired, so no reader sees one.
+// What a node knows about the nodes it hears directly: up to MAXIMUM_NEIGHBORS, the ones that the
+// state of a node lists. Every read takes the clock reading of the caller and first removes the
+// neighbors that isNeighborExpired() finds expired, so no reader sees one.
 class NeighborTable {
 public:
   // Records any valid frame from a neighbor: refreshes its link quality and age, and adds it when

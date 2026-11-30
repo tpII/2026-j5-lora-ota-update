@@ -6,6 +6,7 @@
 import { proposeImageVersion } from "$lib/image/image-format.ts";
 import {
   generateOperatorKeyPair,
+  importDefaultOperatorKey,
   importOperatorPrivateKey,
   signImage,
   type OperatorSigningKey,
@@ -17,7 +18,7 @@ const MAXIMUM_SIGNED_IMAGES = 20;
 
 const GENERATED_KEY_FILE_NAME = "operator_key.pem";
 
-export type SigningKeyOrigin = "file" | "generated";
+export type SigningKeyOrigin = "file" | "generated" | "default";
 
 /** An image the panel signed in this session. */
 export interface SignedImageRecord {
@@ -32,7 +33,7 @@ export interface SignedImageRecord {
 export class ImageSigningSession {
   key = $state.raw<OperatorSigningKey | null>(null);
   keyOrigin = $state<SigningKeyOrigin | null>(null);
-  /** Name of the PEM file the key came from, or of the file offered for a generated key. */
+  /** Name of the PEM file the key came from, or of the file offered for a generated key; null for the default pair. */
   keyFileName = $state<string | null>(null);
   /** PEM text of a generated key, until the operator forgets it: the only copy is this one. */
   generatedPrivateKeyPem = $state<string | null>(null);
@@ -67,6 +68,14 @@ export class ImageSigningSession {
     this.keyFileName = fileName;
     this.generatedPrivateKeyPem = null;
     return null;
+  }
+
+  /** Loads the default pair of the repository, which the panel carries. */
+  async loadDefaultKey(): Promise<void> {
+    this.key = await importDefaultOperatorKey();
+    this.keyOrigin = "default";
+    this.keyFileName = null;
+    this.generatedPrivateKeyPem = null;
   }
 
   async generateKey(): Promise<void> {

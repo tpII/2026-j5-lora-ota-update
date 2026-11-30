@@ -9,20 +9,22 @@
 #include "fragment_message.h"
 #include "hello_message.h"
 #include "report_message.h"
+#include "status_message.h"
 #include "test_message.h"
 
 namespace firmware {
 
 enum class BodyCheck : uint8_t { Valid, UnknownType, Invalid };
 
-// The decoded body of a received frame. type tells which member holds it; a RELAYED_HELLO carries
-// the body of the HELLO it copies.
+// The decoded body of a received frame. type tells which member holds it.
 struct MessageBody {
   MessageType type;
   union {
-    HelloMessage hello; // HELLO and RELAYED_HELLO
+    HelloMessage hello;
     EchoRequestMessage echoRequest;
     EchoReplyMessage echoReply;
+    StatusRequestMessage statusRequest;
+    StatusReplyMessage statusReply;
     TestMessage test;
     FragmentMessage fragment; // its data points into the payload
     ReportMessage report;

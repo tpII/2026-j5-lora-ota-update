@@ -15,12 +15,12 @@ namespace firmware {
 
 // The active version and the VM that runs it (docs/protocol/frame.md, "Activación", and
 // docs/adrs/0011-implicit-activation-without-rollback.md). It holds the activation rule for its
-// four causes, the console, a HELLO, a RELAYED_HELLO and a neighbor that already runs the version:
-// the available image becomes active only when its version is newer than the active one. As the
-// listener of the transfer it hears when the available version changes and when another node runs
-// it, and it asks the presence service for an immediate HELLO whenever what the HELLO announces
-// changes. It runs the program without end, with its waits and its restarts, and emits activation,
-// vm, vm_print, vm_fault and program.
+// three causes, the console, a HELLO and a neighbor that already runs the version: the available
+// image becomes active only when its version is newer than the active one. As the listener of the
+// transfer it hears when the available version changes and when a neighbor runs it, and it asks
+// the presence service for an immediate HELLO whenever what the HELLO announces changes. It runs
+// the program without end, with its waits and its restarts, and emits activation, vm, vm_print,
+// vm_fault and program.
 class ActivationController : public TransferListener {
 public:
   // pins drives the GPIO of the board, whose model gives the pins that the program may use.
@@ -28,17 +28,17 @@ public:
              PinPort &pins, BoardModel model);
 
   uint32_t activeVersion() const override { return vm_.version(); }
-  // What the HELLO announces about the VM.
+  // What the state of the node reports about the VM (STATUS_REPLY).
   VmFault lastFault() const { return vm_.lastFault(); }
   bool hasFaultedSinceReport() const { return vm_.hasFaultedSinceReport(); }
-  // A HELLO has announced the faults so far; the next one reports only the later ones.
+  // A HELLO has left: from now on the state reports only the faults after it.
   void clearFaultReport() { vm_.clearFaultReport(); }
 
   // The activation rule: when the version of the available image of the transfer is newer than
   // the active one, loads its program, emits activation and vm, asks for an immediate HELLO and
   // starts the program at once, even if the previous one was waiting. Returns false, without any
-  // event, when the version is not newer. source is the node of a HELLO, a RELAYED_HELLO or a
-  // neighbor cause; a console cause has none.
+  // event, when the version is not newer. source is the node of a HELLO or a neighbor cause; a
+  // console cause has none.
   bool activateAvailable(ActivationCause cause, uint16_t source, uint32_t nowMillis);
 
   // TransferListener.

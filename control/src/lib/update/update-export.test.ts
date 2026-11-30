@@ -56,20 +56,22 @@ const commands: UpdateCommandRecord[] = [
 ];
 
 describe("boardModelsOf", () => {
-  it("takes the models from boot, status, HELLO and neighbor", () => {
+  it("takes the models from boot and status", () => {
     expect(Object.fromEntries(boardModelsOf(events))).toEqual({ "3A7F": "V4.3", "5C21": "V2" });
   });
 
-  it("keeps the model a node announced when a later neighbor entry reports none", () => {
-    const unannounced = nodeConsoleEventsOf(
+  it("takes the model of a node without a console from its status reply, and keeps it when a later one tells none", () => {
+    const replies = nodeConsoleEventsOf(
       "3A7F",
       readFixtureEvents(
-        '{"t":90000,"ev":"neighbor","id":"5C21","model":null,"version":0,"available":0,"vm_fault":null,"vm_failing":false,"tx":0,"rssi":-90,"snr":1,"age":1500}\n' +
-          '{"t":90000,"ev":"neighbor","id":"00F4","model":null,"version":0,"available":0,"vm_fault":null,"vm_failing":false,"tx":0,"rssi":-90,"snr":1,"age":1500}',
+        '{"t":90000,"ev":"status_reply","src":"00F4","n":7,"route":["5C21"],"rtt":null,"model":"V2","version":0,"available":0,"vm_fault":null,"vm_failing":false,"tx":4,"neighbors":[]}\n' +
+          '{"t":91000,"ev":"status_reply","src":"00F4","n":8,"route":["5C21"],"rtt":null,"model":null,"version":0,"available":0,"vm_fault":null,"vm_failing":false,"tx":5,"neighbors":[]}\n' +
+          '{"t":92000,"ev":"neighbor","id":"00E3","version":0,"available":0,"rssi":-90,"snr":1,"age":1500}',
         RECEIVER_BOOT_HOST_TIME,
       ),
     );
-    expect(Object.fromEntries(boardModelsOf([...events, ...unannounced]))).toEqual({
+    expect(Object.fromEntries(boardModelsOf([...events, ...replies]))).toEqual({
+      "00F4": "V2",
       "3A7F": "V4.3",
       "5C21": "V2",
     });

@@ -20,7 +20,9 @@ void NeighborTable::recordFrame(uint16_t id, float rssi, float snr, uint32_t now
 void NeighborTable::recordHello(uint16_t id, const AnnouncedState &announced, float rssi, float snr,
                                 uint32_t nowMillis) {
   recordFrame(id, rssi, snr, nowMillis);
-  find(id)->announced = announced;
+  Neighbor *neighbor = find(id);
+  neighbor->helloHeard = true;
+  neighbor->announced = announced;
 }
 
 NeighborList NeighborTable::neighbors(uint32_t nowMillis) {

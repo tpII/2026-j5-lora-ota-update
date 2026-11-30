@@ -9,6 +9,7 @@ import {
   RESEND_COMMAND,
   RUN_STOP_COMMAND,
   STATUS_COMMAND,
+  STATUS_REQUEST_COMMAND,
   buildActivateCommand,
   buildEchoCommand,
   buildFragmentSizeCommand,
@@ -17,6 +18,7 @@ import {
   buildPresenceOffCommand,
   buildRadioSetCommand,
   buildRunCommand,
+  buildStatusRequestCommand,
   buildWifiCommand,
   type CommandResult,
 } from "./console-command.ts";
@@ -36,6 +38,7 @@ import {
   MAXIMUM_PREAMBLE_LENGTH,
   MAXIMUM_PRESENCE_HOLD_SECONDS,
   MAXIMUM_REGISTER_VALUE,
+  MAXIMUM_ROUTE_LENGTH,
   MAXIMUM_RUN_COUNT,
   MAXIMUM_RUN_INTERVAL_MILLISECONDS,
   MAXIMUM_SPREADING_FACTOR,
@@ -152,6 +155,15 @@ const COMMAND_LINES: readonly CommandLineVector[] = [
   built("buildEchoCommand", buildEchoCommand("3a7f")),
   built("buildEchoCommand", buildEchoCommand("00F4", MINIMUM_ECHO_SIZE)),
   built("buildEchoCommand", buildEchoCommand("FFFE", MAXIMUM_ECHO_SIZE)),
+  constant("STATUS_REQUEST_COMMAND", STATUS_REQUEST_COMMAND),
+  built("buildStatusRequestCommand", buildStatusRequestCommand("3a7f")),
+  built(
+    "buildStatusRequestCommand",
+    buildStatusRequestCommand(
+      "FFFE",
+      Array.from({ length: MAXIMUM_ROUTE_LENGTH }, (_, index) => `00A${index + 1}`),
+    ),
+  ),
   built(
     "buildRunCommand",
     buildRunCommand(MINIMUM_RUN_COUNT, MINIMUM_TEST_SIZE, MINIMUM_RUN_INTERVAL_MILLISECONDS),

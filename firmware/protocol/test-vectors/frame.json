@@ -1,6 +1,6 @@
 {
   "networkKey": "bichofeo",
-  "protocolVersion": 3,
+  "protocolVersion": 4,
   "frames": [
     {
       "name": "echo request to one node",
@@ -10,7 +10,7 @@
       "epoch": 7,
       "sequence": 513,
       "body": "2a00",
-      "frame": "027f3a2b1a0701022a0068bfe6667bd0fc1a"
+      "frame": "027f3a2b1a0701022a0065a127a5ca9ebae1"
     },
     {
       "name": "broadcast with an empty body",
@@ -20,17 +20,27 @@
       "epoch": 255,
       "sequence": 65535,
       "body": "",
-      "frame": "01f400ffffffffff6ef46613fd59e4c7"
+      "frame": "01f400ffffffffff0b909f572fb7eff7"
     },
     {
-      "name": "relayed hello with the header of its origin",
+      "name": "status request that one node relayed",
       "type": "0x04",
       "source": "0x5C21",
       "destination": "0xFFFF",
       "epoch": 12,
       "sequence": 40,
-      "body": "010000000000000000000000000000",
-      "frame": "04215cffff0c28000100000000000000000000000000008523ced0a1648406"
+      "body": "02017f3affff01215c",
+      "frame": "04215cffff0c280002017f3affff01215c6e0a1783494e20b6"
+    },
+    {
+      "name": "status reply of a node two hops away",
+      "type": "0x05",
+      "source": "0x1A2B",
+      "destination": "0x5C21",
+      "epoch": 3,
+      "sequence": 7,
+      "body": "02017f3a2b1a01215c020000000000000000000000000000",
+      "frame": "052b1a215c03070002017f3a2b1a01215c020000000000000000000000000000f6ecc8bf14e1794a"
     }
   ]
 }

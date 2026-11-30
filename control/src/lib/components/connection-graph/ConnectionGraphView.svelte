@@ -17,6 +17,7 @@
   import {
     describeHearing,
     describeLastHeard,
+    describeRoute,
     describeVirtualMachine,
   } from "$lib/node-session/connection-graph-descriptions.ts";
   import { formatImageVersion, formatSignedInteger } from "$lib/utils/format.ts";
@@ -41,7 +42,7 @@
     selected: "bg-neon-shade-strong shadow-neon ring-2 ring-neon",
     connected: "bg-neon-shade ring-1 ring-neon/80",
     heard: "bg-sunken ring-1 ring-line-strong",
-    relayed: "bg-sunken border border-dashed border-line-strong",
+    remote: "bg-sunken border border-dashed border-line-strong",
   } as const;
 
   const graph = $derived(panel.connectionGraph);
@@ -319,6 +320,10 @@
         <span class="font-mono">{selectedId}</span>: {describeHearing(hearingFrom(selectedLink, node.id))}
       </dd>
     {/if}
+    {#if node.route !== null}
+      <dt class="font-medium text-ink">Ruta</dt>
+      <dd class="font-mono text-muted">{describeRoute(node.route)}</dd>
+    {/if}
     <dt class="font-medium text-ink">Último dato</dt>
     <dd class="text-muted tabular-nums">{describeLastHeard(node, panel.now)}</dd>
   </dl>
@@ -376,8 +381,8 @@
       <span class="size-3 rounded-full {NODE_LOOKS.heard}" aria-hidden="true"></span>Escuchado por la radio
     </li>
     <li class="flex items-center gap-1.5">
-      <span class="size-3 rounded-full {NODE_LOOKS.relayed}" aria-hidden="true"></span>Conocido por un HELLO
-      retransmitido
+      <span class="size-3 rounded-full {NODE_LOOKS.remote}" aria-hidden="true"></span>Conocido por una
+      respuesta de estado
     </li>
     <li class="flex items-center gap-1.5">
       <span class="size-1.5 rounded-full bg-warn" aria-hidden="true"></span>Versión disponible sin activar
@@ -472,8 +477,8 @@
             ? `size-14 rounded-xl text-sm text-neon-bright ${NODE_LOOKS.selected}`
             : node.connected
               ? `size-11 rounded-lg text-xs text-neon ${NODE_LOOKS.connected} group-hover:ring-neon`
-              : node.source === "relayed"
-                ? `size-10 rounded-full text-xs text-muted ${NODE_LOOKS.relayed} group-hover:border-neon/60 group-hover:text-neon`
+              : node.source === "status"
+                ? `size-10 rounded-full text-xs text-muted ${NODE_LOOKS.remote} group-hover:border-neon/60 group-hover:text-neon`
                 : `size-10 rounded-full text-xs text-muted ${NODE_LOOKS.heard} group-hover:text-neon group-hover:ring-neon/60`}"
         >
           {modelGlyph(node)}

@@ -1,7 +1,7 @@
 /**
  * Reactive state of the control panel. It connects the node directory, the event stream, the
- * test-run ledger, the event journal, the radio test sessions, the update workflow and the
- * exports, and publishes immutable snapshots of them for the views, at most once every
+ * test-run ledger, the event journal, the radio test sessions, the update workflow, the status
+ * requests and the exports, and publishes immutable snapshots of them for the views, at most once every
  * REFRESH_INTERVAL_MILLISECONDS. The domain modules stay free of Svelte.
  */
 import { MeasurementSheet } from "$lib/state/measurement-sheet.svelte.ts";
@@ -39,7 +39,8 @@ import {
   type EchoSeriesSnapshot,
 } from "$lib/measurements/echo-series.ts";
 import { EventJournal } from "$lib/measurements/event-journal.ts";
-import { UPDATE_EXPORT_LAYOUT } from "$lib/update/update-export.ts";
+import { EVENT_EXPORT_LAYOUT, buildEventExport } from "$lib/measurements/event-export.ts";
+import { UPDATE_EXPORT_LAYOUT, describeUpdateCommands } from "$lib/update/update-export.ts";
 import { UpdateController } from "$lib/update/update-controller.svelte.ts";
 import { buildConnectionGraph, type ConnectionGraph } from "$lib/node-session/connection-graph.ts";
 import type { NodePort } from "$lib/nodes/node-port.ts";
@@ -93,6 +94,7 @@ import {
 import type { NoticeLevel, PanelNotice, SessionNotice } from "$lib/state/panel-notice.ts";
 import type { PanelSection } from "$lib/state/panel-sections.ts";
 import { RadioTestSession } from "$lib/state/radio-test-session.svelte.ts";
+import { StatusRequests } from "$lib/state/status-requests.svelte.ts";
 
 /** Shortest time between two refreshes of the views. */
 export const REFRESH_INTERVAL_MILLISECONDS = 100;
@@ -104,7 +106,8 @@ export type PanelExportKind =
   | MeasurementTest
   | "communication-sender"
   | "communication-receiver"
-  | "update";
+  | "update"
+  | "events";
 
 /** One export of the panel: its files, known before exporting, and the action that writes them. */
 export interface PanelExport {
@@ -194,6 +197,8 @@ export class ControlPanel {
    * and their metrics, computed while the update section is visible.
    */
   readonly update: UpdateController;
+  /** The automatic status request to the node chosen above and the directed ones. */
+  readonly statusRequests: StatusRequests;
   readonly exports: { readonly [Kind in PanelExportKind]: PanelExport } = {
     "power-sweep": this.#runExport("power-sweep"),
     "capacity-test": this.#runExport("capacity-test"),
@@ -209,6 +214,10 @@ export class ControlPanel {
       layout: UPDATE_EXPORT_LAYOUT,
       write: (description) =>
         this.#export("update", () => this.update.record.exportOf(description)),
+    },
+    events: {
+      layout: EVENT_EXPORT_LAYOUT,
+      write: (description) => this.#export("events", () => this.#buildEventExport(description)),
     },
   };
 
@@ -242,6 +251,10 @@ export class ControlPanel {
       journal: this.#journal,
       timeSource: this.#timeSource,
       connection: (key) => this.nodes.connection(key),
+      send: (key, line) => this.sendCommand(key, line),
+    });
+    this.statusRequests = new StatusRequests(this, {
+      timeSource: this.#timeSource,
       send: (key, line) => this.sendCommand(key, line),
     });
     this.now = this.#timeSource.now();
@@ -607,6 +620,18 @@ export class ControlPanel {
     );
   }
 
+  /** Every event of the journal, whatever the panel measured with them; null when it is empty. */
+  #buildEventExport(description: MeasurementDescription): MeasurementExport | null {
+    return this.#journal.size === 0
+      ? null
+      : buildEventExport(
+          description,
+          this.#journal.participatingNodes(),
+          this.#journal.events(),
+          describeUpdateCommands(this.update.record.commands),
+        );
+  }
+
   /** Discards the recorded events and runs, to start a new measurement. */
   clearMeasurementRecord(): void {
     this.#journal.clear();
@@ -757,6 +782,7 @@ export class ControlPanel {
     }
     if (record.kind === "event") {
       this.update.record.acceptEvent(connection.key, connection.state);
+      this.statusRequests.acceptEvent(connection.key, record.event);
     }
     const identifier = connection.state.identifier;
     if (identifier !== null) {
@@ -780,6 +806,9 @@ export class ControlPanel {
     if (connection.status === "open") {
       this.#openedKeys.add(connection.key);
     }
+    if (connection.status === "closed") {
+      this.statusRequests.forgetConnection(connection.key);
+    }
     if (
       connection.status === "closed" &&
       connection.closureMessage !== null &&
@@ -796,6 +825,9 @@ export class ControlPanel {
       this.#scheduleRefresh();
     }
     this.#publishGraph();
+    // The views may be up to one refresh old; the request looks at the connections as they are.
+    this.nodes.publish();
+    this.statusRequests.poll();
   }
 
   #scheduleRefresh(): void {

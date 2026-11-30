@@ -25,9 +25,11 @@ function graphNode(id: string, availableVersion: number | null): GraphNode {
     source: "neighbor",
     activeVersion: 0,
     availableVersion,
+    vmStateKnown: true,
     vmFault: null,
     vmFailing: false,
     lastHeardHostTime: NOW,
+    route: null,
   };
 }
 

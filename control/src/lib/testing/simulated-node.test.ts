@@ -16,6 +16,7 @@ import {
   HELLO_PERIOD_MILLISECONDS,
   IMAGE_LINE_CAPACITY,
   NEIGHBOR_EXPIRY_MILLISECONDS,
+  RESPONSE_MARGIN_MILLISECONDS,
 } from "$lib/protocol/protocol-contract.ts";
 import { ManualTimeSource, flushAsyncWork } from "$lib/testing/manual-time-source.ts";
 import firmwareConsoleLines from "../../../../firmware/protocol/test-vectors/firmware-console-lines.jsonl?raw";
@@ -228,6 +229,13 @@ function errorsOf(recorder: Recorder): string[] {
 }
 
 describe("SimulatedNode commands", () => {
+  it("does not answer an event that the serial port returned to the node", async () => {
+    const { sender, origin } = setUp();
+    await command(sender, '{"t":552,"ev":"boot","id":"F6status');
+    await command(sender, `{${"x".repeat(CONSOLE_LINE_CAPACITY)}`);
+    expect(eventsNamed(origin, "error")).toEqual([]);
+  });
+
   it("answers malformed commands with the errors the firmware writes", async () => {
     const { sender, origin } = setUp();
     const lines = [
@@ -242,6 +250,8 @@ describe("SimulatedNode commands", () => {
       "radio sf",
       "echo",
       "echo 5C21",
+      "status_request 1 2 3 4 5 6 7 8 9 10",
+      "status_request 5C21",
       "run",
       "run stop",
       "wifi",
@@ -325,54 +335,188 @@ describe("SimulatedNode commands", () => {
 });
 
 describe("SimulatedNode in a mesh", () => {
-  // A line of three nodes, 00A1 - 00B2 - 00C3: the panel connected to 00A1 learns the state of
-  // 00C3 from the copies that 00B2 relays (docs/adrs/0015-hello-relay-in-the-mesh.md).
+  // A line of four nodes, 00A1 - 00B2 - 00C3 - 00D4: the panel connected to 00A1 learns the state
+  // of 00C3 and 00D4 from their status replies, which come back through the route of the request
+  // (docs/adrs/0016-status-request-with-route.md).
   function setUpLine() {
     const clock = new ManualTimeSource(START_HOST_TIME);
     const network = new SimulatedNetwork(clock);
-    const first = new SimulatedNode("00A1", "V2", clock, {}, network);
-    const middle = new SimulatedNode("00B2", "V4.3", clock, {}, network);
-    const last = new SimulatedNode("00C3", "V2", clock, {}, network);
-    network.hears = (sender, receiver) => sender === middle || receiver === middle;
-    return { clock, first, middle, last, observer: record(first) };
+    const nodes = ["00A1", "00B2", "00C3", "00D4"].map(
+      (identifier, index) =>
+        new SimulatedNode(identifier, index % 2 === 0 ? "V2" : "V4.3", clock, {}, network),
+    );
+    const [first, second, third, last] = nodes as [
+      SimulatedNode,
+      SimulatedNode,
+      SimulatedNode,
+      SimulatedNode,
+    ];
+    const linked = new Set<SimulatedNode>();
+    network.hears = (sender, receiver) =>
+      Math.abs(nodes.indexOf(sender) - nodes.indexOf(receiver)) === 1 &&
+      !(linked.has(sender) && linked.has(receiver));
+    /** Cuts the link between two nodes next to each other. */
+    const cut = (one: SimulatedNode, other: SimulatedNode): void => {
+      linked.add(one);
+      linked.add(other);
+    };
+    // Two rounds of HELLO messages, so that every node has heard its neighbors.
+    for (let round = 0; round < 2; round += 1) {
+      nodes.forEach((node) => node.sendHello());
+      clock.advanceBy(1000);
+    }
+    return { clock, first, second, third, last, cut, observer: record(first) };
   }
 
-  it("brings the HELLO of a farther node as a relayed HELLO, once", async () => {
-    const { clock, first, middle, last, observer } = setUpLine();
-    const middleRecorder = record(middle);
-    const stops = [first, middle, last].map((node) => node.start(() => 0.5));
-    clock.advanceBy(FIRST_HELLO_MAXIMUM_DELAY_MILLISECONDS + 1000);
-    const relayed = eventsNamed(observer, "relayed_hello");
-    expect(relayed.map((event) => event.src)).toEqual(["00C3"]);
-    expect(eventsNamed(observer, "hello").map((event) => event.src)).toEqual(["00B2"]);
-    // 00B2 relays each end once and drops the copy of 00A1 that 00C3 relays back.
-    const relays = eventsNamed(middleRecorder, "tx").filter(
-      (event) => event.type === "relayed_hello",
-    );
-    expect(relays).toHaveLength(2);
-    expect(new Set(relays.map((event) => event.src))).toEqual(new Set(["00A1", "00C3"]));
-    const duplicates = eventsNamed(middleRecorder, "duplicate");
-    expect(duplicates).toHaveLength(2);
-    expect(new Set(duplicates.map((event) => event.src))).toEqual(new Set(["00A1", "00C3"]));
+  function transmissionsOf(recorder: Recorder, type: string): ConsoleEventOf<"tx">[] {
+    return eventsNamed(recorder, "tx").filter((event) => event.type === type);
+  }
 
-    // By its second HELLO, 00C3 lists 00B2, so the graph links them; status identifies 00A1.
-    clock.advanceBy(HELLO_PERIOD_MILLISECONDS);
+  it("brings the state of every other node with a broadcast status request", async () => {
+    const { clock, first, second, third, last, observer } = setUpLine();
+    const relay = record(second);
+    const farther = record(third);
     await command(first, "status");
-    expect(eventsNamed(observer, "relayed_hello").at(-1)).toMatchObject({
-      src: "00C3",
-      neighbors: [{ id: "00B2" }],
+    await command(first, "status_request");
+
+    // Every node answers: 00B2, which hears the request from 00A1 itself, with an empty route. The
+    // wait of each one grows with its neighbors, so the replies do not arrive in order of distance.
+    const replies = eventsNamed(observer, "status_reply").toSorted((one, other) =>
+      one.src.localeCompare(other.src),
+    );
+    expect(replies.map((reply) => [reply.src, reply.route, reply.rtt])).toEqual([
+      ["00B2", [], null],
+      ["00C3", ["00B2"], null],
+      ["00D4", ["00B2", "00C3"], null],
+    ]);
+    expect(replies[1]).toMatchObject({
+      n: 1,
+      model: "V2",
+      version: 0,
+      available: 0,
+      vm_fault: null,
+      vm_failing: false,
+      neighbors: [{ id: "00B2" }, { id: "00D4" }],
     });
+    expect(replies[1]).not.toHaveProperty("rssi");
+    // The HELLO of 00B2 told 00A1 only its versions, as its entry of the neighbor table shows.
+    const neighbor = eventsNamed(observer, "neighbor")[0];
+    expect(neighbor).toMatchObject({ id: "00B2", version: 0, available: 0 });
+    for (const field of ["model", "vm_fault", "vm_failing", "tx"]) {
+      expect(neighbor).not.toHaveProperty(field);
+    }
+    expect(transmissionsOf(observer, "status_request").map((event) => event.dst)).toEqual(["FFFF"]);
+    // Each node relays the request once, with itself added to the route, and each reply once;
+    // 00B2 also sends its own reply.
+    expect(transmissionsOf(relay, "status_request").map((event) => event.dst)).toEqual(["FFFF"]);
+    expect(transmissionsOf(relay, "status_reply").map((event) => event.dst)).toEqual([
+      "00A1",
+      "00A1",
+      "00A1",
+    ]);
+    expect(transmissionsOf(farther, "status_reply").map((event) => event.dst)).toEqual([
+      "00B2",
+      "00B2",
+    ]);
+    expect(first.commands).toContain("status_request");
+    expect(last.emittedLines.some((line) => line.includes('"ev":"status_reply"'))).toBe(false);
+
     const graph = buildConnectionGraph([observer.state], clock.now());
-    expect(graph.nodes.map((node) => [node.id, node.source])).toEqual([
-      ["00A1", "console"],
-      ["00B2", "neighbor"],
-      ["00C3", "relayed"],
+    expect(graph.nodes.map((node) => [node.id, node.source, node.route?.relays ?? null])).toEqual([
+      ["00A1", "console", null],
+      ["00B2", "neighbor", null],
+      ["00C3", "status", ["00B2"]],
+      ["00D4", "status", ["00B2", "00C3"]],
     ]);
     expect(graph.links.map((link) => `${link.first}-${link.second}`)).toEqual([
       "00A1-00B2",
       "00B2-00C3",
+      "00C3-00D4",
     ]);
-    stops.forEach((stop) => stop());
+  });
+
+  it("measures the round trip of a directed status request through its route", async () => {
+    const { first, observer } = setUpLine();
+    await command(first, "status_request 00d4 00b2 00c3");
+    await command(first, "status_request 00B2");
+    const replies = eventsNamed(observer, "status_reply");
+    expect(replies.map((reply) => [reply.src, reply.route, reply.n])).toEqual([
+      ["00D4", ["00B2", "00C3"], 1],
+      ["00B2", [], 2],
+    ]);
+    const [far, near] = replies.map((reply) => reply.rtt ?? 0) as [number, number];
+    // Three hops each way take longer than one.
+    expect(near).toBeGreaterThan(0);
+    expect(far).toBeGreaterThan(2 * near);
+    expect(transmissionsOf(observer, "status_request").map((event) => event.dst)).toEqual([
+      "00B2",
+      "00B2",
+    ]);
+    expect(observer.state.directedStatusResults).toEqual([
+      expect.objectContaining({ node: "00B2", outcome: "answered", hops: 1 }),
+      expect.objectContaining({ node: "00D4", outcome: "answered", hops: 3 }),
+    ]);
+    expect(eventsNamed(observer, "error")).toEqual([]);
+  });
+
+  it("reports a directed status request without its reply as lost, and takes one at a time", async () => {
+    const { first, third, last, cut, observer } = setUpLine();
+    cut(third, last);
+    await first.sendCommand("status_request 00D4 00B2 00C3");
+    await first.sendCommand("status_request 00B2");
+    await first.settle();
+    expect(eventsNamed(observer, "error")).toEqual([
+      expect.objectContaining({
+        cmd: "status_request",
+        reason: "busy",
+        detail: "status request pending",
+      }),
+    ]);
+    expect(eventsNamed(observer, "status_reply")).toEqual([]);
+    expect(eventsNamed(observer, "status_lost")).toEqual([
+      expect.objectContaining({ dst: "00D4", n: 1, hops: 3 }),
+    ]);
+    const lost = eventsNamed(observer, "status_lost")[0];
+    // Three hops, each with the request one way, the largest reply the other and the margin.
+    expect(lost?.timeout).toBeGreaterThan(3 * RESPONSE_MARGIN_MILLISECONDS);
+    expect(observer.state.directedStatusResults).toEqual([
+      expect.objectContaining({ node: "00D4", outcome: "lost", hops: 3 }),
+    ]);
+  });
+
+  it("refuses the nodes it cannot ask and a request while its HELLO messages are held", async () => {
+    const { first, observer } = setUpLine();
+    for (const line of [
+      "status_request 00A1",
+      "status_request FFFF",
+      "status_request 00D4 00B2 00B2",
+      "status_request 00D4 00D4",
+      "status_request 00D4 zz",
+    ]) {
+      await command(first, line);
+    }
+    expect(eventsNamed(observer, "error").map((error) => error.reason)).toEqual(
+      Array.from({ length: 5 }, () => "usage"),
+    );
+    await command(first, "presence off 10");
+    await command(first, "status_request");
+    expect(eventsNamed(observer, "error").at(-1)).toMatchObject({
+      reason: "busy",
+      detail: "presence off",
+    });
+    expect(transmissionsOf(observer, "status_request")).toEqual([]);
+  });
+
+  it("neither relays nor answers while a node holds its HELLO messages", async () => {
+    const { first, second, observer } = setUpLine();
+    const relay = record(second);
+    await command(second, "presence off 60");
+    await command(first, "status_request");
+    await command(first, "status_request 00B2");
+    expect(transmissionsOf(relay, "status_request")).toEqual([]);
+    expect(transmissionsOf(relay, "status_reply")).toEqual([]);
+    expect(eventsNamed(observer, "status_reply")).toEqual([]);
+    expect(eventsNamed(observer, "status_lost")).toHaveLength(1);
   });
 });
 

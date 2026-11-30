@@ -9,7 +9,12 @@ import type { BoardModel, NodeIdentifier } from "$lib/console/console-event.ts";
 import { pad } from "$lib/utils/format.ts";
 
 /** Every test that names an export folder, as metadata.json writes it in `test`. */
-export type ExportedTest = "power-sweep" | "capacity-test" | "communication-test" | "update";
+export type ExportedTest =
+  | "power-sweep"
+  | "capacity-test"
+  | "communication-test"
+  | "update"
+  | "events";
 
 /** Tests exported from the record of the measurement section, with the test-run ledger. */
 export type MeasurementTest = Extract<ExportedTest, "power-sweep" | "capacity-test">;

@@ -4,6 +4,8 @@ import { hasVirtualMachineTrouble } from "./connection-graph.ts";
 import {
   describeHearing,
   describeLastHeard,
+  describeRelays,
+  describeRoute,
   describeVirtualMachine,
 } from "./connection-graph-descriptions.ts";
 
@@ -14,22 +16,44 @@ const HEARD: GraphNode = {
   source: "neighbor",
   activeVersion: 0,
   availableVersion: 0,
+  vmStateKnown: true,
   vmFault: null,
   vmFailing: false,
   lastHeardHostTime: 1_000,
+  route: null,
 };
 
 describe("describeVirtualMachine", () => {
   it("tells the last fault since the activation and a fault since the last HELLO", () => {
     expect(describeVirtualMachine(HEARD)).toBe("sin fallas");
     expect(describeVirtualMachine({ ...HEARD, vmFault: "division_by_zero", vmFailing: true })).toBe(
-      "última falla: división por cero; falló desde su HELLO anterior",
+      "última falla: división por cero; falló desde su último HELLO",
     );
   });
 
-  it("knows nothing of a node only listed by another one", () => {
-    expect(describeVirtualMachine({ ...HEARD, source: "neighbor_list", vmFailing: null })).toBe(
-      "—",
+  it("knows nothing of a node without a status reply", () => {
+    // A neighbor heard by its HELLO, or a node that only another one lists.
+    expect(describeVirtualMachine({ ...HEARD, vmStateKnown: false, vmFailing: null })).toBe(
+      "sin datos",
+    );
+    expect(
+      describeVirtualMachine({
+        ...HEARD,
+        source: "neighbor_list",
+        vmStateKnown: false,
+        vmFailing: null,
+      }),
+    ).toBe("sin datos");
+  });
+});
+
+describe("describeRoute", () => {
+  it("names the node that asked and the nodes the reply came back through", () => {
+    expect(describeRelays([])).toBe("directa");
+    expect(describeRelays(["C3A1", "D6D8"])).toBe("C3A1 → D6D8");
+    expect(describeRoute({ from: "5C21", relays: [] })).toBe("directa desde 5C21");
+    expect(describeRoute({ from: "5C21", relays: ["C3A1", "D6D8"] })).toBe(
+      "desde 5C21 vía C3A1 → D6D8",
     );
   });
 });

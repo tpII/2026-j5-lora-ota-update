@@ -1,6 +1,7 @@
 <script lang="ts">
   import { hasVirtualMachineTrouble } from "$lib/node-session/connection-graph.ts";
   import { isNeighborExpired, neighborAge } from "$lib/nodes/neighbor-table.ts";
+  import { findStatusReply } from "$lib/nodes/remote-node-table.ts";
   import {
     HELLO_PERIOD_MILLISECONDS,
     NEIGHBOR_EXPIRY_MILLISECONDS,
@@ -70,9 +71,10 @@
             <tbody>
               {#each node.neighbors as neighbor (neighbor.id)}
                 {@const expired = isNeighborExpired(neighbor, panel.now)}
+                {@const reply = findStatusReply(node, neighbor.id, panel.now)}
                 <tr class={expired ? "text-faint" : ""}>
                   <td class="font-mono font-semibold">{neighbor.id}</td>
-                  <td>{neighbor.model ?? "—"}</td>
+                  <td>{reply?.model ?? "—"}</td>
                   <td class="whitespace-nowrap">{formatRssi(neighbor.rssi)}</td>
                   <td class="whitespace-nowrap">{formatSnr(neighbor.snr)}</td>
                   <td class="whitespace-nowrap">
@@ -85,12 +87,16 @@
                       >{/if}
                   </td>
                   <td>{formatNumber(neighbor.helloCount)}</td>
-                  <td>{formatNumber(neighbor.transmitted)}</td>
+                  <td>{reply === null ? "—" : formatNumber(reply.transmitted)}</td>
                   <td class="font-mono">{formatImageVersion(neighbor.version)}</td>
                   <td class="font-mono">{formatImageVersion(neighbor.availableVersion)}</td>
-                  <td class="min-w-36 text-xs {hasVirtualMachineTrouble(neighbor) ? 'text-danger' : ''}">
-                    {neighbor.vmFault === null ? "—" : VM_FAULT_LABELS[neighbor.vmFault]}
-                    {#if neighbor.vmFailing}· falló desde su HELLO anterior{/if}
+                  <td class="min-w-36 text-xs {reply !== null && hasVirtualMachineTrouble(reply) ? 'text-danger' : ''}">
+                    {#if reply === null}
+                      sin datos
+                    {:else}
+                      {reply.vmFault === null ? "sin fallas" : VM_FAULT_LABELS[reply.vmFault]}
+                      {#if reply.vmFailing}· falló desde su último HELLO{/if}
+                    {/if}
                   </td>
                   {#if chosen}
                     <td>
@@ -109,13 +115,14 @@
                 <tr class={expired ? "text-faint" : ""}>
                   <td></td>
                   <td colspan={chosen ? 11 : 10} class="text-xs text-muted">
-                    {#if neighbor.reportedNeighbors === null}
-                      Sin HELLO recibido: no se sabe cómo escucha {neighbor.id} a sus vecinos.
-                    {:else if neighbor.reportedNeighbors.length === 0}
-                      {neighbor.id} no informó vecinos en su último HELLO.
+                    {#if reply === null}
+                      Sin respuesta de estado de {neighbor.id}: no se conocen su placa, sus paquetes transmitidos, su VM
+                      ni cómo escucha a sus vecinos.
+                    {:else if reply.reportedNeighbors.length === 0}
+                      {neighbor.id} no informó vecinos en su última respuesta de estado.
                     {:else}
                       Cómo escucha {neighbor.id} a sus vecinos:
-                      {#each neighbor.reportedNeighbors as report, index (report.id)}
+                      {#each reply.reportedNeighbors as report, index (report.id)}
                         {#if index > 0}<span class="mx-1">·</span>{/if}
                         <span class="whitespace-nowrap">
                           <span class="font-mono font-semibold">{report.id}</span>
@@ -132,8 +139,9 @@
       {/if}
       {#if chosen}
         <p class="panel-hint">
-          Un HELLO cada {HELLO_PERIOD_MILLISECONDS / 1000} s aproximadamente; un vecino vence a los
-          {NEIGHBOR_EXPIRY_MILLISECONDS / 1000} s sin paquetes suyos.
+          Un HELLO cada {HELLO_PERIOD_MILLISECONDS / 1000} s aproximadamente, que trae solo las versiones; un vecino
+          vence a los {NEIGHBOR_EXPIRY_MILLISECONDS / 1000} s sin paquetes suyos. La placa, los paquetes transmitidos,
+          la VM y los vecinos de cada vecino salen de su última respuesta de estado.
         </p>
       {/if}
     </div>

@@ -14,7 +14,7 @@ namespace firmware {
 
 // Version of the frame protocol (docs/protocol/frame.md). It enters the authentication tag, and the
 // boot event reports it as protocol.
-constexpr uint8_t PROTOCOL_VERSION = 3;
+constexpr uint8_t PROTOCOL_VERSION = 4;
 
 // -------------------------------------------------------------------------------------------------
 // Console vocabularies (docs/protocol/console.md)
@@ -29,10 +29,11 @@ enum class ConsoleEvent : uint8_t {
   Neighbor,
   Tx,
   Hello,
-  RelayedHello,
   EchoServed,
   Echo,
   EchoLost,
+  StatusReply,
+  StatusLost,
   RunStart,
   RunDone,
   TestRx,
@@ -55,7 +56,7 @@ enum class ConsoleEvent : uint8_t {
   Program,
   Error,
 };
-constexpr size_t CONSOLE_EVENT_COUNT = 33;
+constexpr size_t CONSOLE_EVENT_COUNT = 34;
 
 // Name as the console writes it, or nullptr for a value outside the enumeration.
 constexpr const char *consoleEventName(ConsoleEvent event) {
@@ -76,14 +77,16 @@ constexpr const char *consoleEventName(ConsoleEvent event) {
     return "tx";
   case ConsoleEvent::Hello:
     return "hello";
-  case ConsoleEvent::RelayedHello:
-    return "relayed_hello";
   case ConsoleEvent::EchoServed:
     return "echo_served";
   case ConsoleEvent::Echo:
     return "echo";
   case ConsoleEvent::EchoLost:
     return "echo_lost";
+  case ConsoleEvent::StatusReply:
+    return "status_reply";
+  case ConsoleEvent::StatusLost:
+    return "status_lost";
   case ConsoleEvent::RunStart:
     return "run_start";
   case ConsoleEvent::RunDone:
@@ -191,7 +194,6 @@ constexpr const char *burstCauseName(BurstCause cause) {
 enum class ActivationCause : uint8_t {
   Console,
   Hello,
-  RelayedHello,
   Neighbor,
 };
 
@@ -202,8 +204,6 @@ constexpr const char *activationCauseName(ActivationCause cause) {
     return "console";
   case ActivationCause::Hello:
     return "hello";
-  case ActivationCause::RelayedHello:
-    return "relayed_hello";
   case ActivationCause::Neighbor:
     return "neighbor";
   }
@@ -413,16 +413,13 @@ constexpr size_t FRAME_SEQUENCE_OFFSET = 6;
 // source heard least recently.
 constexpr size_t MAXIMUM_TRACKED_SOURCES = 16;
 
-// A source leaves the duplicate filter when no frame of it is accepted for this long, so that a
-// node that lost its stored epoch is heard again.
-constexpr uint32_t TRACKED_SOURCE_EXPIRY_MS = 60000;
-
 // Field type of the frame header, with the names of the tx event.
 enum class MessageType : uint8_t {
   Hello = 0x01,
   EchoRequest = 0x02,
   EchoReply = 0x03,
-  RelayedHello = 0x04,
+  StatusRequest = 0x04,
+  StatusReply = 0x05,
   Test = 0x10,
   Fragment = 0x20,
   Report = 0x21,
@@ -437,8 +434,10 @@ constexpr const char *messageTypeName(MessageType type) {
     return "echo_request";
   case MessageType::EchoReply:
     return "echo_reply";
-  case MessageType::RelayedHello:
-    return "relayed_hello";
+  case MessageType::StatusRequest:
+    return "status_request";
+  case MessageType::StatusReply:
+    return "status_reply";
   case MessageType::Test:
     return "test";
   case MessageType::Fragment:
@@ -457,7 +456,7 @@ constexpr bool isKnownMessageType(uint8_t code) {
 // -------------------------------------------------------------------------------------------------
 // Board models (docs/protocol/radio.md)
 
-// Field model of the HELLO, with the names of the console events.
+// Field model of the state of a node, with the names of the console events.
 enum class BoardModel : uint8_t {
   HeltecV2 = 1,
   HeltecV43 = 2,
@@ -570,41 +569,85 @@ constexpr bool hasLowNoiseAmplifier(BoardModel model) {
 // -------------------------------------------------------------------------------------------------
 // HELLO body (docs/protocol/frame.md)
 
-constexpr size_t HELLO_FIXED_SIZE = 15;
-constexpr size_t HELLO_NEIGHBOR_SIZE = 4;
-
-// Neighbors that a HELLO lists at most.
-constexpr size_t MAXIMUM_NEIGHBORS = 16;
-
-// HELLO_FIXED_SIZE + MAXIMUM_NEIGHBORS * HELLO_NEIGHBOR_SIZE.
-constexpr size_t MAXIMUM_HELLO_SIZE = 79;
+// The versions that the network needs without a control panel, and nothing else.
+constexpr size_t HELLO_SIZE = 8;
 
 // Offsets in the body.
-constexpr size_t HELLO_MODEL_OFFSET = 0;
-constexpr size_t HELLO_VERSION_OFFSET = 1;
-constexpr size_t HELLO_AVAILABLE_OFFSET = 5;
-constexpr size_t HELLO_VM_STATUS_OFFSET = 9;
-constexpr size_t HELLO_TRANSMITTED_OFFSET = 10;
-constexpr size_t HELLO_NEIGHBOR_COUNT_OFFSET = 14;
+constexpr size_t HELLO_VERSION_OFFSET = 0;
+constexpr size_t HELLO_AVAILABLE_OFFSET = 4;
+
+// -------------------------------------------------------------------------------------------------
+// State of a node in a STATUS_REPLY (docs/protocol/frame.md)
+
+constexpr size_t NODE_STATE_FIXED_SIZE = 15;
+constexpr size_t NODE_STATE_NEIGHBOR_SIZE = 4;
+
+// Neighbors that a node keeps and that its state lists at most.
+constexpr size_t MAXIMUM_NEIGHBORS = 16;
+
+// NODE_STATE_FIXED_SIZE + MAXIMUM_NEIGHBORS * NODE_STATE_NEIGHBOR_SIZE.
+constexpr size_t MAXIMUM_NODE_STATE_SIZE = 79;
+
+// Offsets in the fixed part.
+constexpr size_t NODE_STATE_MODEL_OFFSET = 0;
+constexpr size_t NODE_STATE_VERSION_OFFSET = 1;
+constexpr size_t NODE_STATE_AVAILABLE_OFFSET = 5;
+constexpr size_t NODE_STATE_VM_STATUS_OFFSET = 9;
+constexpr size_t NODE_STATE_TRANSMITTED_OFFSET = 10;
+constexpr size_t NODE_STATE_NEIGHBOR_COUNT_OFFSET = 14;
 
 // Offsets in each neighbor entry, which follow the fixed part.
-constexpr size_t HELLO_NEIGHBOR_ID_OFFSET = 0;
-constexpr size_t HELLO_NEIGHBOR_RSSI_OFFSET = 2;
-constexpr size_t HELLO_NEIGHBOR_SNR_OFFSET = 3;
+constexpr size_t NODE_STATE_NEIGHBOR_ID_OFFSET = 0;
+constexpr size_t NODE_STATE_NEIGHBOR_RSSI_OFFSET = 2;
+constexpr size_t NODE_STATE_NEIGHBOR_SNR_OFFSET = 3;
 
-// A node relays a new HELLO after a random wait of up to this many times on air of the longest
-// RELAYED_HELLO with its radio settings.
-constexpr uint32_t RELAY_DELAY_TIMES_ON_AIR = 4;
-
-// Copies that wait to be relayed, one per source; a new source replaces the oldest.
-constexpr size_t RELAY_PENDING_COPIES = 4;
-
-// Bits of the byte vm of the HELLO with the code of the last VmFault since the activation.
+// Bits of the byte vm of the state with the code of the last VmFault since the activation.
 constexpr uint8_t VM_STATUS_FAULT_MASK = 0x07;
 
 // Bit of the byte vm set when the program faulted since the previous HELLO; the bits above it are
 // reserved.
 constexpr uint8_t VM_STATUS_FAILING_BIT = 0x08;
+
+// -------------------------------------------------------------------------------------------------
+// STATUS_REQUEST and STATUS_REPLY bodies (docs/protocol/frame.md and ADR 0016)
+
+// Fields that open both bodies; the route follows them and, in a reply, the state of the node after
+// the route.
+constexpr size_t STATUS_FIXED_SIZE = 7;
+
+constexpr size_t STATUS_ROUTE_ENTRY_SIZE = 2;
+
+// Nodes that a route lists at most: those between the requester and the node.
+constexpr size_t MAXIMUM_ROUTE_LENGTH = 8;
+
+// STATUS_FIXED_SIZE + MAXIMUM_ROUTE_LENGTH * STATUS_ROUTE_ENTRY_SIZE.
+constexpr size_t MAXIMUM_STATUS_REQUEST_SIZE = 23;
+
+// MAXIMUM_STATUS_REQUEST_SIZE + MAXIMUM_NODE_STATE_SIZE.
+constexpr size_t MAXIMUM_STATUS_REPLY_SIZE = 102;
+
+// Offsets in both bodies. node is the node that must answer a request, or the broadcast identifier
+// for every node, and the node that answers in a reply.
+constexpr size_t STATUS_NUMBER_OFFSET = 0;
+constexpr size_t STATUS_REQUESTER_OFFSET = 2;
+constexpr size_t STATUS_NODE_OFFSET = 4;
+constexpr size_t STATUS_ROUTE_LENGTH_OFFSET = 6;
+
+// A node relays a broadcast request after a random wait of up to this many times on air of the
+// longest STATUS_REQUEST with its radio settings.
+constexpr uint32_t STATUS_RELAY_DELAY_TIMES_ON_AIR = 4;
+
+// A node answers a broadcast request after a random wait of up to this many times on air of its
+// reply for each node that may answer at the same time: itself and each of its neighbors.
+constexpr uint32_t STATUS_REPLY_DELAY_TIMES_ON_AIR = 8;
+
+// Broadcast requests that a node remembers, by requester and number, to relay and answer each of
+// them once; a new one replaces the oldest.
+constexpr size_t STATUS_REMEMBERED_REQUESTS = 8;
+
+// Requests and replies that wait in a node to be relayed or sent; with every place taken, a new one
+// is dropped.
+constexpr size_t STATUS_PENDING_FRAMES = 8;
 
 // -------------------------------------------------------------------------------------------------
 // ECHO_REQUEST and ECHO_REPLY bodies (docs/protocol/frame.md)
@@ -918,8 +961,9 @@ constexpr InstructionEncoding INSTRUCTION_ENCODINGS[] = {
 };
 
 // Fault that stops the program, with the names of the vm_fault event. The code travels in the byte
-// vm of the HELLO; None is code 0 and never appears on the console, which writes null instead. A
-// valid program can raise only these: what validateProgram() rejects is a ProgramDefectReason.
+// vm of the state of a node; None is code 0 and never appears on the console, which writes null
+// instead. A valid program can raise only these: what validateProgram() rejects is a
+// ProgramDefectReason.
 enum class VmFault : uint8_t {
   None = 0,
   DivisionByZero = 1,
@@ -1127,6 +1171,7 @@ enum class CommandAction : uint8_t {
   ResetRadio,
   ChangeRadio,
   RequestEcho,
+  RequestStatus,
   StopRun,
   StartRun,
   EnableWireless,
@@ -1187,6 +1232,12 @@ constexpr ConsoleCommand CONSOLE_COMMANDS[] = {
      1,
      {{nullptr, 1, 2, REJECTED_DURING_RUN | REJECTED_DURING_ECHO | NEEDS_RADIO,
        CommandAction::RequestEcho}}},
+    {"status_request",
+     "status_request [<id> [<via> ...]]",
+     CONSOLE_LINE_CAPACITY,
+     1,
+     {{nullptr, 0, 9, REJECTED_DURING_RUN | REJECTED_DURING_ECHO | NEEDS_RADIO,
+       CommandAction::RequestStatus}}},
     {"run",
      "run <count> <size> <interval_ms> | run stop",
      CONSOLE_LINE_CAPACITY,

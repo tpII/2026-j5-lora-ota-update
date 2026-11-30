@@ -11,16 +11,15 @@ bool DuplicateFilter::acceptIfNew(uint16_t source, uint8_t epoch, uint16_t seque
     entry = allocateEntry();
     entry->used = true;
     entry->source = source;
-  } else if (nowMillis - entry->lastHeardMillis < TRACKED_SOURCE_EXPIRY_MS) {
-    // A later epoch means the source rebooted or its sequence wrapped around; within one epoch,
-    // only a later sequence is new.
-    const int8_t epochDistance = static_cast<int8_t>(static_cast<uint8_t>(epoch - entry->epoch));
-    const int16_t sequenceDistance =
+  } else if (entry->epoch == epoch) {
+    // Same epoch: only a later sequence, in arithmetic modulo 2^16, is new.
+    const int16_t distance =
         static_cast<int16_t>(static_cast<uint16_t>(sequence - entry->sequence));
-    if (epochDistance < 0 || (epochDistance == 0 && sequenceDistance <= 0)) {
+    if (distance <= 0) {
       return false;
     }
   }
+  // A different epoch means the source rebooted or its sequence wrapped around.
   entry->epoch = epoch;
   entry->sequence = sequence;
   entry->lastHeardMillis = nowMillis;

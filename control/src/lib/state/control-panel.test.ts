@@ -3,6 +3,7 @@ import { parseHex } from "$lib/utils/hex.ts";
 import { DEFAULT_CAPACITY_TEST_CONFIGURATION } from "$lib/measurements/capacity-test-plan.ts";
 import type { ExportFolder } from "$lib/measurements/measurement-export.ts";
 import { DEFAULT_COMMUNICATION_TEST_CONFIGURATION } from "$lib/measurements/communication-test.ts";
+import { STATUS_REQUEST_PERIOD_MILLISECONDS } from "$lib/nodes/status-request-schedule.ts";
 import { ManualTimeSource, flushAsyncWork } from "$lib/testing/manual-time-source.ts";
 import { SimulatedConsoleTransport } from "$lib/testing/simulated-console-transport.ts";
 import {
@@ -130,6 +131,98 @@ describe("ControlPanel", () => {
     expect(panel.refusal("radio-settings", "usb-2")).toBeNull();
     expect(panel.refusal("echo-series", "usb-2")).toMatchObject({ activity: "manual-run" });
     expect(panel.hasActiveTest).toBe(true);
+  });
+
+  it("asks the node chosen for the state of the network once it is identified and every period", async () => {
+    const { panel, clock, sender, receiver } = await connectedPanel();
+    const requestsOf = (node: SimulatedNode): number =>
+      node.commands.filter((command) => command === "status_request").length;
+    await advance(clock, 2000);
+    // Only the node chosen above is asked.
+    expect(requestsOf(receiver)).toBe(1);
+    expect(requestsOf(sender)).toBe(0);
+    expect(panel.statusRequests.lastRequestHostTime).not.toBeNull();
+    await advance(clock, STATUS_REQUEST_PERIOD_MILLISECONDS - 3000);
+    expect(requestsOf(receiver)).toBe(1);
+    await advance(clock, 3000);
+    expect(requestsOf(receiver)).toBe(2);
+
+    // Another node chosen is asked at once; going back within the period asks nothing.
+    panel.nodes.select("usb-1");
+    await advance(clock, 2000);
+    expect(requestsOf(sender)).toBe(1);
+    panel.nodes.select("usb-2");
+    await advance(clock, 2000);
+    expect(requestsOf(receiver)).toBe(2);
+
+    panel.statusRequests.automatic = false;
+    await advance(clock, 2 * STATUS_REQUEST_PERIOD_MILLISECONDS);
+    expect(requestsOf(receiver)).toBe(2);
+    expect(await panel.statusRequests.requestNow()).toBe(true);
+    expect(requestsOf(receiver)).toBe(3);
+    expect(errorNotices(panel)).toEqual([]);
+  });
+
+  it("holds the status requests back during a radio test and while the node holds its HELLO", async () => {
+    const { panel, clock, receiver } = await connectedPanel({ ignoresRadio: true });
+    const requestsOf = (node: SimulatedNode): number =>
+      node.commands.filter((command) => command.startsWith("status_request")).length;
+    await advance(clock, 2000);
+    expect(requestsOf(receiver)).toBe(1);
+
+    panel.startEchoSeries("usb-2", "5C21", 16, 5000);
+    await advance(clock, STATUS_REQUEST_PERIOD_MILLISECONDS + 2000);
+    expect(panel.echoSeries.isActive).toBe(true);
+    expect(panel.statusRequests.obstacle).toBe("test");
+    expect(await panel.statusRequests.requestNow()).toBe(false);
+    expect(await panel.statusRequests.requestNode("5C21", [])).toBe(false);
+    expect(requestsOf(receiver)).toBe(1);
+    panel.stopEchoSeries();
+    await advance(clock, 5000);
+    expect(panel.statusRequests.obstacle).toBeNull();
+    expect(requestsOf(receiver)).toBe(2);
+
+    await panel.sendCommand("usb-2", "presence off 600");
+    await advance(clock, STATUS_REQUEST_PERIOD_MILLISECONDS + 2000);
+    expect(panel.statusRequests.obstacle).toBe("presence");
+    expect(requestsOf(receiver)).toBe(2);
+    await panel.sendCommand("usb-2", "presence on");
+    await advance(clock, 2000);
+    expect(requestsOf(receiver)).toBe(3);
+    expect(panel.nodes.byKey("usb-2")?.state.errors ?? []).toEqual([]);
+  });
+
+  it("asks one node for its state and waits for the reply or its loss", async () => {
+    const { panel, clock, sender, receiver } = await connectedPanel();
+    panel.statusRequests.automatic = false;
+    sender.sendHello();
+    receiver.sendHello();
+    await advance(clock, 1000);
+
+    expect(await panel.statusRequests.requestNode("5C21", [])).toBe(true);
+    expect(panel.statusRequests.pendingRequest).toMatchObject({ node: "5C21" });
+    // The node takes one directed request at a time, so the panel sends no other meanwhile.
+    expect(await panel.statusRequests.requestNode("5C21", [])).toBe(false);
+    await advance(clock, 1000);
+    expect(panel.statusRequests.pendingRequest).toBeNull();
+    expect(receiver.commands.filter((command) => command === "status_request 5C21")).toHaveLength(
+      1,
+    );
+    const state = panel.nodes.byKey("usb-2")?.state;
+    expect(state?.directedStatusResults).toEqual([
+      expect.objectContaining({ node: "5C21", outcome: "answered", hops: 1 }),
+    ]);
+    expect(state?.remoteNodes.map((node) => [node.id, node.route])).toEqual([["5C21", []]]);
+
+    // A node that does not answer ends the wait with the loss.
+    expect(await panel.statusRequests.requestNode("00F4", ["5C21"])).toBe(true);
+    expect(panel.statusRequests.pendingRequest).toMatchObject({ node: "00F4" });
+    await advance(clock, 10_000);
+    expect(panel.statusRequests.pendingRequest).toBeNull();
+    expect(panel.nodes.byKey("usb-2")?.state.directedStatusResults).toEqual([
+      expect.objectContaining({ node: "00F4", outcome: "lost", hops: 2 }),
+      expect.objectContaining({ node: "5C21", outcome: "answered" }),
+    ]);
   });
 
   it("filters the event stream only while its section is visible", async () => {
@@ -274,6 +367,52 @@ describe("ControlPanel", () => {
     panel.clearMeasurementRecord();
     await advance(clock, REFRESH_INTERVAL_MILLISECONDS);
     expect(panel.exportResults.size).toBe(0);
+  });
+
+  it("exports every event of the record, without a summary, from a panel that loaded no image", async () => {
+    const folders: ExportFolder[] = [];
+    const { panel } = await connectedPanel(
+      {},
+      {},
+      {
+        writeExport: async (folder, localDate) => {
+          folders.push(folder);
+          return {
+            method: "download",
+            folderName: `${localDate}-${folder.test}-01`,
+            parentName: null,
+          };
+        },
+      },
+    );
+    expect(panel.update.record.commands).toEqual([]);
+    // No update to export, but the events of its nodes are there.
+    expect(await panel.exports.update.write(panel.measurementSheet.description())).toBeNull();
+
+    const result = await panel.exports.events.write(panel.measurementSheet.description());
+    expect(result).toMatchObject({ kind: "written" });
+    expect(panel.exportResults.get("events")).toBe(result);
+    const [folder] = folders;
+    expect(folder?.test).toBe("events");
+    expect(folder?.files.map((file) => file.name)).toEqual(["metadata.json", "events.jsonl"]);
+    expect(JSON.parse(folder?.files[0]?.content ?? "{}")).toMatchObject({
+      test: "events",
+      nodes: [
+        { id: "3A7F", model: "V4.3" },
+        { id: "5C21", model: "V2" },
+      ],
+      commands: [],
+    });
+    const events = (folder?.files[1]?.content ?? "")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { node: string; host_time: number; ev: string });
+    expect(events.length).toBeGreaterThan(0);
+    expect(new Set(events.map((event) => event.node))).toEqual(new Set(["3A7F", "5C21"]));
+    expect(events.every((event) => typeof event.host_time === "number")).toBe(true);
+
+    panel.clearMeasurementRecord();
+    expect(await panel.exports.events.write(panel.measurementSheet.description())).toBeNull();
   });
 
   it("keeps the reason of a failed export next to its button", async () => {

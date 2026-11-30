@@ -109,6 +109,8 @@ function describeContract(contract) {
   const versions = contract.versions;
   const frame = contract.frame;
   const hello = contract.hello;
+  const nodeState = contract.nodeState;
+  const status = contract.status;
   const echo = contract.echo;
   const test = contract.test;
   const fragment = contract.fragment;
@@ -127,11 +129,6 @@ function describeContract(contract) {
   ensure(
     Number.isInteger(frame.trackedSources) && frame.trackedSources > 0,
     "frame.trackedSources must be a positive integer",
-  );
-  ensure(
-    Number.isInteger(frame.trackedSourceExpiryMilliseconds) &&
-      frame.trackedSourceExpiryMilliseconds > 0,
-    "frame.trackedSourceExpiryMilliseconds must be a positive integer",
   );
 
   const maximumImageSize = image.headerSize + vm.programCapacity + image.signatureSize;
@@ -156,20 +153,37 @@ function describeContract(contract) {
   ensure(maximumReportSize <= maximumPayloadSize, "the largest report does not fit a frame");
   ensureAscending(report.offsets, report.fixedSize, "report.offsets");
 
-  const maximumHelloSize = hello.fixedSize + hello.maximumNeighbors * hello.neighborSize;
-  ensure(maximumHelloSize <= maximumPayloadSize, "the largest HELLO does not fit a frame");
-  ensureAscending(hello.offsets, hello.fixedSize, "hello.offsets");
-  ensureAscending(hello.neighborOffsets, hello.neighborSize, "hello.neighborOffsets");
-  ensure(
-    Number.isInteger(hello.relay.maximumDelayTimesOnAir) &&
-      hello.relay.maximumDelayTimesOnAir > 0 &&
-      Number.isInteger(hello.relay.pendingCopies) &&
-      hello.relay.pendingCopies > 0,
-    "hello.relay must give positive integers",
-  );
-  const vmFaultMask = numberOf(hello.vmStatus.faultMask, "hello.vmStatus.faultMask");
-  const vmFailingBit = numberOf(hello.vmStatus.failingBit, "hello.vmStatus.failingBit");
+  ensureAscending(hello.offsets, hello.size, "hello.offsets");
+  const maximumNodeStateSize =
+    nodeState.fixedSize + nodeState.maximumNeighbors * nodeState.neighborSize;
+  ensureAscending(nodeState.offsets, nodeState.fixedSize, "nodeState.offsets");
+  ensureAscending(nodeState.neighborOffsets, nodeState.neighborSize, "nodeState.neighborOffsets");
+  const vmFaultMask = numberOf(nodeState.vmStatus.faultMask, "nodeState.vmStatus.faultMask");
+  const vmFailingBit = numberOf(nodeState.vmStatus.failingBit, "nodeState.vmStatus.failingBit");
   ensure((vmFaultMask & vmFailingBit) === 0, "the vm byte fields overlap");
+
+  ensureAscending(status.offsets, status.fixedSize, "status.offsets");
+  for (const name of [
+    "routeEntrySize",
+    "maximumRouteLength",
+    "relayDelayTimesOnAir",
+    "replyDelayTimesOnAirPerNeighbor",
+    "rememberedRequests",
+    "pendingFrames",
+  ]) {
+    ensure(
+      Number.isInteger(status[name]) && status[name] > 0,
+      `status.${name} must be a positive integer`,
+    );
+  }
+  ensure(status.maximumRouteLength <= 0xff, "the route length must fit one byte");
+  const maximumStatusRequestSize =
+    status.fixedSize + status.maximumRouteLength * status.routeEntrySize;
+  const maximumStatusReplySize = maximumStatusRequestSize + maximumNodeStateSize;
+  ensure(
+    maximumStatusReplySize <= maximumPayloadSize,
+    "the largest status reply does not fit a frame",
+  );
 
   ensureAscending(echo.offsets, echo.replyFieldsSize, "echo.offsets");
   ensure(
@@ -343,6 +357,7 @@ function describeContract(contract) {
     consoleContract,
     radio,
     vm,
+    status,
     imageLineCapacity,
     vocabularies.errorReasons,
   );
@@ -540,13 +555,6 @@ function describeContract(contract) {
       "Sources whose last frame a node remembers to discard repeated frames; a full table replaces " +
       "the source heard least recently.",
   });
-  constant("TRACKED_SOURCE_EXPIRY", "uint32_t", frame.trackedSourceExpiryMilliseconds, {
-    unit: "ms",
-    cppOnly: true,
-    comment:
-      "A source leaves the duplicate filter when no frame of it is accepted for this long, so that " +
-      "a node that lost its stored epoch is heard again.",
-  });
   definitions.push({
     kind: "enum",
     typeName: "MessageType",
@@ -567,7 +575,7 @@ function describeContract(contract) {
     typeName: "BoardModel",
     tupleName: "BOARD_MODELS",
     wire: true,
-    comment: "Field model of the HELLO, with the names of the console events.",
+    comment: "Field model of the state of a node, with the names of the console events.",
     entries: boardModels.map((board) => ({
       identifier: board.identifier,
       name: board.name,
@@ -579,35 +587,32 @@ function describeContract(contract) {
   ts(tsBoardTables(boardModels, anyModelPower));
 
   section("HELLO body (docs/protocol/frame.md)");
-  constant("HELLO_FIXED_SIZE", "size_t", hello.fixedSize);
-  constant("HELLO_NEIGHBOR_SIZE", "size_t", hello.neighborSize);
-  constant("MAXIMUM_NEIGHBORS", "size_t", hello.maximumNeighbors, {
-    comment: "Neighbors that a HELLO lists at most.",
-  });
-  constant("MAXIMUM_HELLO_SIZE", "size_t", maximumHelloSize, {
-    cppOnly: true,
-    comment: "HELLO_FIXED_SIZE + MAXIMUM_NEIGHBORS * HELLO_NEIGHBOR_SIZE.",
+  constant("HELLO_SIZE", "size_t", hello.size, {
+    comment: "The versions that the network needs without a control panel, and nothing else.",
   });
   offsetConstants("HELLO", hello.offsets, "Offsets in the body.");
+
+  section("State of a node in a STATUS_REPLY (docs/protocol/frame.md)");
+  constant("NODE_STATE_FIXED_SIZE", "size_t", nodeState.fixedSize);
+  constant("NODE_STATE_NEIGHBOR_SIZE", "size_t", nodeState.neighborSize);
+  constant("MAXIMUM_NEIGHBORS", "size_t", nodeState.maximumNeighbors, {
+    comment: "Neighbors that a node keeps and that its state lists at most.",
+  });
+  constant("MAXIMUM_NODE_STATE_SIZE", "size_t", maximumNodeStateSize, {
+    cppOnly: true,
+    comment: "NODE_STATE_FIXED_SIZE + MAXIMUM_NEIGHBORS * NODE_STATE_NEIGHBOR_SIZE.",
+  });
+  offsetConstants("NODE_STATE", nodeState.offsets, "Offsets in the fixed part.");
   offsetConstants(
-    "HELLO_NEIGHBOR",
-    hello.neighborOffsets,
+    "NODE_STATE_NEIGHBOR",
+    nodeState.neighborOffsets,
     "Offsets in each neighbor entry, which follow the fixed part.",
   );
-  constant("RELAY_DELAY_TIMES_ON_AIR", "uint32_t", hello.relay.maximumDelayTimesOnAir, {
-    comment:
-      "A node relays a new HELLO after a random wait of up to this many times on air of the " +
-      "longest RELAYED_HELLO with its radio settings.",
-  });
-  constant("RELAY_PENDING_COPIES", "size_t", hello.relay.pendingCopies, {
-    cppOnly: true,
-    comment: "Copies that wait to be relayed, one per source; a new source replaces the oldest.",
-  });
   constant("VM_STATUS_FAULT_MASK", "uint8_t", vmFaultMask, {
     format: "hex2",
     cppOnly: true,
     comment:
-      "Bits of the byte vm of the HELLO with the code of the last VmFault since the activation.",
+      "Bits of the byte vm of the state with the code of the last VmFault since the activation.",
   });
   constant("VM_STATUS_FAILING_BIT", "uint8_t", vmFailingBit, {
     format: "hex2",
@@ -615,6 +620,53 @@ function describeContract(contract) {
     comment:
       "Bit of the byte vm set when the program faulted since the previous HELLO; the bits above it " +
       "are reserved.",
+  });
+
+  section("STATUS_REQUEST and STATUS_REPLY bodies (docs/protocol/frame.md and ADR 0016)");
+  constant("STATUS_FIXED_SIZE", "size_t", status.fixedSize, {
+    comment:
+      "Fields that open both bodies; the route follows them and, in a reply, the state of the " +
+      "node after the route.",
+  });
+  constant("STATUS_ROUTE_ENTRY_SIZE", "size_t", status.routeEntrySize);
+  constant("MAXIMUM_ROUTE_LENGTH", "size_t", status.maximumRouteLength, {
+    comment: "Nodes that a route lists at most: those between the requester and the node.",
+  });
+  constant("MAXIMUM_STATUS_REQUEST_SIZE", "size_t", maximumStatusRequestSize, {
+    cppOnly: true,
+    comment: "STATUS_FIXED_SIZE + MAXIMUM_ROUTE_LENGTH * STATUS_ROUTE_ENTRY_SIZE.",
+  });
+  constant("MAXIMUM_STATUS_REPLY_SIZE", "size_t", maximumStatusReplySize, {
+    cppOnly: true,
+    comment: "MAXIMUM_STATUS_REQUEST_SIZE + MAXIMUM_NODE_STATE_SIZE.",
+  });
+  offsetConstants(
+    "STATUS",
+    status.offsets,
+    "Offsets in both bodies. node is the node that must answer a request, or the broadcast " +
+      "identifier for every node, and the node that answers in a reply.",
+  );
+  constant("STATUS_RELAY_DELAY_TIMES_ON_AIR", "uint32_t", status.relayDelayTimesOnAir, {
+    comment:
+      "A node relays a broadcast request after a random wait of up to this many times on air of " +
+      "the longest STATUS_REQUEST with its radio settings.",
+  });
+  constant("STATUS_REPLY_DELAY_TIMES_ON_AIR", "uint32_t", status.replyDelayTimesOnAirPerNeighbor, {
+    comment:
+      "A node answers a broadcast request after a random wait of up to this many times on air " +
+      "of its reply for each node that may answer at the same time: itself and each of its " +
+      "neighbors.",
+  });
+  constant("STATUS_REMEMBERED_REQUESTS", "size_t", status.rememberedRequests, {
+    comment:
+      "Broadcast requests that a node remembers, by requester and number, to relay and answer " +
+      "each of them once; a new one replaces the oldest.",
+  });
+  constant("STATUS_PENDING_FRAMES", "size_t", status.pendingFrames, {
+    cppOnly: true,
+    comment:
+      "Requests and replies that wait in a node to be relayed or sent; with every place taken, " +
+      "a new one is dropped.",
   });
 
   section("ECHO_REQUEST and ECHO_REPLY bodies (docs/protocol/frame.md)");
@@ -827,7 +879,7 @@ function describeContract(contract) {
     tupleSkipsFirst: true,
     comment:
       "Fault that stops the program, with the names of the vm_fault event. The code travels in the " +
-      "byte vm of the HELLO; None is code 0 and never appears on the console, which writes null " +
+      "byte vm of the state of a node; None is code 0 and never appears on the console, which writes null " +
       "instead. A valid program can raise only these: what validateProgram() rejects is a " +
       "ProgramDefectReason.",
     entries: faults.map((fault) => ({
@@ -1626,7 +1678,14 @@ function tsResponseDeadlines() {
 
 // The console commands with their argument counts resolved: a count is a number, or the name of
 // a count that follows from the contract ("registerCount", "settingKeyPairs").
-function describeConsoleCommands(consoleContract, radio, vm, imageLineCapacity, errorReasons) {
+function describeConsoleCommands(
+  consoleContract,
+  radio,
+  vm,
+  status,
+  imageLineCapacity,
+  errorReasons,
+) {
   const preconditions = consoleContract.commandPreconditions.map(
     (precondition) => precondition.name,
   );
@@ -1655,6 +1714,8 @@ function describeConsoleCommands(consoleContract, radio, vm, imageLineCapacity, 
   const namedCounts = {
     registerCount: vm.registerCount,
     settingKeyPairs: 2 * radio.settingKeys.length,
+    // The node and the nodes of the route to it.
+    statusRequestArguments: 1 + status.maximumRouteLength,
   };
   const count = (value, path) => {
     if (typeof value === "string") {
@@ -2590,11 +2651,17 @@ const DOCUMENT_MENTIONS = {
     "({DEFAULT_FRAGMENT_SIZE} bytes por defecto)",
     "`tag` contiene los primeros {FRAME_TAG_SIZE} bytes de HMAC-SHA256",
     "La tabla admite {MAXIMUM_TRACKED_SOURCES} orígenes",
-    "Un origen del que no se acepta ningún paquete durante {TRACKED_SOURCE_EXPIRY_MS/1000} s se olvida",
     "un byte con la versión del protocolo (hoy `0x0{PROTOCOL_VERSION}`)",
-    "entre 0 y {RELAY_DELAY_TIMES_ON_AIR} veces el tiempo de aire de un `RELAYED_HELLO` con {MAXIMUM_NEIGHBORS} vecinos",
-    "Las copias esperan en {RELAY_PENDING_COPIES} lugares, uno por origen",
-    "El cuerpo ocupa {HELLO_FIXED_SIZE} bytes más {HELLO_NEIGHBOR_SIZE} por vecino.",
+    "recuerda los últimos {STATUS_REMEMBERED_REQUESTS} pedidos que atendió",
+    "entre 0 y {STATUS_RELAY_DELAY_TIMES_ON_AIR} veces el tiempo de aire de un `STATUS_REQUEST` con la ruta completa",
+    "Si la ruta ya tiene {MAXIMUM_ROUTE_LENGTH} nodos, no lo retransmite.",
+    "entre 0 y {STATUS_REPLY_DELAY_TIMES_ON_AIR} veces el tiempo de aire de su respuesta por cada nodo",
+    "esperan en {STATUS_PENDING_FRAMES} lugares",
+    "| `route_length` | 1 | Cantidad de nodos de la ruta, hasta {MAXIMUM_ROUTE_LENGTH} |",
+    "ocupa {STATUS_FIXED_SIZE} bytes más {STATUS_ROUTE_ENTRY_SIZE} por nodo de la ruta",
+    "si la ruta tiene más de {MAXIMUM_ROUTE_LENGTH} nodos",
+    "El cuerpo ocupa {HELLO_SIZE} bytes.",
+    "El estado ocupa {NODE_STATE_FIXED_SIZE} bytes más {NODE_STATE_NEIGHBOR_SIZE} por vecino.",
     "si su largo no es `{REPORT_FIXED_SIZE} + ⌈count / 8⌉`",
     "Cada nodo emite un HELLO cada {HELLO_PERIOD_MS/1000} s, con una variación aleatoria de ±{HELLO_JITTER_MS*100/HELLO_PERIOD_MS} %",
     "Un vecino sale de la tabla si pasan {NEIGHBOR_EXPIRY_MS/1000} s sin recibir ningún paquete suyo",
@@ -2654,6 +2721,8 @@ const DOCUMENT_MENTIONS = {
     "de {MINIMUM_FRAGMENT_SIZE} a {MAXIMUM_FRAGMENT_SIZE} bytes, y emite `transfer`. Al arrancar vale {DEFAULT_FRAGMENT_SIZE}",
     "Las líneas tienen como máximo {CONSOLE_LINE_CAPACITY} caracteres, salvo `load_image`, que admite una imagen completa: {IMAGE_LINE_CAPACITY} caracteres con la imagen de {MAXIMUM_IMAGE_SIZE} bytes.",
     "El plazo es el doble del tiempo de aire de la trama, redondeado hacia arriba al milisegundo antes de duplicarlo, más {RESPONSE_MARGIN_MS} ms.",
+    "el de la respuesta más larga que admite esa ruta y {RESPONSE_MARGIN_MS} ms",
+    "a través de los nodos `vía`, hasta {MAXIMUM_ROUTE_LENGTH}, en orden desde este nodo",
     "El plazo es el doble de la suma del intervalo y el tiempo de aire de la trama, con el tiempo de aire redondeado hacia arriba al milisegundo, más {RESPONSE_MARGIN_MS} ms.",
     "| `presence on` | Reanuda los HELLO; el primero sale entre {FIRST_HELLO_MINIMUM_DELAY_MS/1000} y {FIRST_HELLO_MAXIMUM_DELAY_MS/1000} s después, como al arrancar |",
     "salvo que el operador los haya suspendido, y el primero sale entre {FIRST_HELLO_MINIMUM_DELAY_MS/1000} y {FIRST_HELLO_MAXIMUM_DELAY_MS/1000} s después, como al arrancar.",

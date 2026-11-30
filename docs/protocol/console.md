@@ -1,6 +1,6 @@
 # Consola
 
-Contrato entre el firmware y el panel de control, versión 3. La consola es la misma en los dos transportes:
+Contrato entre el firmware y el panel de control, versión 4. La consola es la misma en los dos transportes:
 
 - Serie USB a 921600 baudios, 8N1. Cada línea termina en `\n`; el firmware acepta también `\r\n`.
 - WebSocket en `ws://192.168.4.1/console`, a través del punto de acceso del nodo ([ADR 0002](../adrs/0002-wifi-access-point-per-node.md) y [ADR 0003](../adrs/0003-control-panel-as-pwa-over-websocket.md)). Cada mensaje de texto lleva una línea, sin el fin de línea.
@@ -105,12 +105,8 @@ Uno por cada vecino, después de `status`.
 | Campo | Descripción |
 |---|---|
 | `id` | Identificador del vecino |
-| `model` | Modelo de placa del vecino, o `null` si el nodo todavía no recibió un HELLO suyo (lo escuchó solo por otras tramas) o si el vecino anunció un código de modelo fuera del contrato |
-| `version` | Versión activa del vecino |
-| `available` | Versión disponible del vecino |
-| `vm_fault` | Motivo de la última falla de la VM del vecino desde su activación, con los nombres de `vm_fault`, o `null` si no hubo ninguna |
-| `vm_failing` | `true` si el programa del vecino falló entre sus dos últimos HELLO |
-| `tx` | Paquetes transmitidos por el vecino, según su último HELLO |
+| `version` | Versión activa del vecino según su último HELLO, o `null` si el nodo todavía no recibió un HELLO suyo (lo escuchó solo por otras tramas) |
+| `available` | Versión disponible del vecino, o `null` como `version` |
 | `rssi`, `snr` | Calidad del último paquete recibido del vecino |
 | `age` | Milisegundos desde el último paquete recibido del vecino |
 
@@ -120,16 +116,15 @@ Al terminar cada transmisión.
 
 | Campo | Descripción |
 |---|---|
-| `type` | `"hello"`, `"echo_request"`, `"echo_reply"`, `"relayed_hello"`, `"test"`, `"fragment"` o `"report"` |
+| `type` | `"hello"`, `"echo_request"`, `"echo_reply"`, `"status_request"`, `"status_reply"`, `"test"`, `"fragment"` o `"report"` |
 | `dst` | Destino de la trama |
-| `seq` | Secuencia de la trama; en `"relayed_hello"`, la del HELLO original |
+| `seq` | Secuencia de la trama |
 | `size` | Largo de la trama completa en bytes |
 | `toa` | Tiempo de aire medido, desde que la radio empieza a transmitir hasta la interrupción de fin |
 | `toa_calc` | Tiempo de aire según la fórmula de Semtech |
 | `run` | Solo en `"test"`: corrida |
 | `index` | Solo en `"test"` y `"fragment"`: posición del paquete en la corrida o índice del fragmento en la imagen |
 | `version` | Solo en `"fragment"` y `"report"`: versión de la imagen |
-| `src` | Solo en `"relayed_hello"`: el nodo cuyo HELLO se retransmitió |
 
 ### `hello`
 
@@ -139,24 +134,11 @@ Al recibir un HELLO.
 |---|---|
 | `src` | Identificador del emisor |
 | `epoch`, `seq` | Época y secuencia de la trama |
-| `model` | Modelo de placa del emisor, o `null` si el HELLO trae un código de modelo fuera del contrato |
 | `version` | Versión activa del emisor |
 | `available` | Versión disponible del emisor |
-| `vm_fault`, `vm_failing` | Estado de la VM del emisor, como en `neighbor` |
-| `tx` | Paquetes transmitidos por el emisor desde su arranque |
 | `rssi`, `snr`, `ferr` | Calidad del HELLO recibido |
-| `neighbors` | Lista de objetos `{ "id", "rssi", "snr" }`: cómo escucha el emisor a cada uno de sus vecinos |
 
-### `relayed_hello`
-
-Al recibir un `RELAYED_HELLO`: el HELLO de un nodo que otro nodo retransmitió ([ADR 0015](../adrs/0015-hello-relay-in-the-mesh.md)). Tiene los campos de `hello` menos `rssi`, `snr` y `ferr`, porque la trama la emitió el nodo que retransmitió y no el origen. Su origen no entra en la tabla de vecinos ni en los eventos `neighbor`.
-
-| Campo | Descripción |
-|---|---|
-| `src` | Identificador del nodo que emitió el HELLO original |
-| `epoch`, `seq` | Época y secuencia del HELLO original |
-| `model`, `version`, `available`, `vm_fault`, `vm_failing`, `tx` | Como en `hello` |
-| `neighbors` | Como en `hello`: cómo escucha el origen a cada uno de sus vecinos |
+El HELLO no trae nada más: el modelo, el estado de la VM, los paquetes transmitidos y los vecinos de otro nodo llegan con `status_reply`.
 
 ### `echo_served`
 
@@ -191,6 +173,35 @@ Cuando la respuesta no llega a tiempo. El plazo es el doble del tiempo de aire d
 | `dst` | Nodo al que se pidió el eco |
 | `n` | Número de eco |
 | `size` | Largo del cuerpo |
+| `timeout` | Plazo en milisegundos |
+
+### `status_reply`
+
+Al recibir la respuesta a un pedido de estado propio ([trama](frame.md#pedido-de-estado)). La trama la emitió el primer nodo de `route`, así que `src` solo cuenta como vecino si respondió sin intermediarios.
+
+| Campo | Descripción |
+|---|---|
+| `src` | Nodo que respondió, cuyo estado informa el evento |
+| `n` | Número del pedido |
+| `route` | Lista de los nodos entre este nodo y `src`, en orden desde este nodo; vacía si `src` respondió sin intermediarios |
+| `rtt` | Microsegundos desde que empezó a transmitirse el pedido hasta que llegó la respuesta, solo en la respuesta al pedido a un nodo que está en espera; si no, `null` |
+| `model` | Modelo de placa de `src`, o `null` si la respuesta trae un código de modelo fuera del contrato |
+| `version` | Versión activa de `src` |
+| `available` | Versión disponible de `src` |
+| `vm_fault` | Motivo de la última falla de la VM de `src` desde su activación, con los nombres de `vm_fault`, o `null` si no hubo ninguna |
+| `vm_failing` | `true` si el programa de `src` falló desde su último HELLO |
+| `tx` | Paquetes transmitidos por `src` desde su arranque |
+| `neighbors` | Lista de objetos `{ "id", "rssi", "snr" }`: cómo escucha `src` a cada uno de sus vecinos |
+
+### `status_lost`
+
+Cuando la respuesta a un pedido de estado a un nodo no llega a tiempo. El plazo es, por cada salto, la suma del tiempo de aire del pedido, el de la respuesta más larga que admite esa ruta y 1000 ms, con cada tiempo de aire redondeado hacia arriba al milisegundo. Un pedido a todos los nodos no tiene plazo.
+
+| Campo | Descripción |
+|---|---|
+| `dst` | Nodo al que se pidió el estado |
+| `n` | Número del pedido |
+| `hops` | Saltos hasta `dst`: los nodos de la ruta más uno |
 | `timeout` | Plazo en milisegundos |
 
 ### `run_start` y `run_done`
@@ -255,7 +266,7 @@ Al descartar un paquete inválido.
 
 ### `id_conflict`
 
-Al recibir un paquete válido cuyo origen es el identificador propio. No lo emite un `RELAYED_HELLO` con la época y la secuencia de uno de los últimos cuatro HELLO del nodo: es su propio HELLO, que otro nodo le devolvió.
+Al recibir un paquete válido cuyo origen es el identificador propio.
 
 | Campo | Descripción |
 |---|---|
@@ -376,8 +387,8 @@ Cuando cambia la versión activa. Lo sigue un `vm`.
 |---|---|
 | `version` | Versión activada |
 | `previous` | Versión activa anterior |
-| `cause` | `"console"` (comando `activate`), `"hello"` (HELLO que la anuncia como activa), `"relayed_hello"` (`RELAYED_HELLO` que la anuncia como activa) o `"neighbor"` (un vecino de la tabla ya la tenía activa al completar la imagen) |
-| `src` | Con `"hello"`, `"relayed_hello"` y `"neighbor"`: el nodo que la anunció; si no, `null` |
+| `cause` | `"console"` (comando `activate`), `"hello"` (HELLO que la anuncia como activa) o `"neighbor"` (un vecino de la tabla ya la tenía activa al completar la imagen) |
+| `src` | Con `"hello"` y `"neighbor"`: el vecino que la anunció; si no, `null` |
 
 ### `program`
 
@@ -427,6 +438,8 @@ Una línea de texto con palabras separadas por espacios, en minúscula. En el mo
 | `radio <clave> <valor> [<clave> <valor> ...]` | Cambia uno o más parámetros de radio a la vez; si alguno es inválido, no cambia ninguno. Claves en [radio](radio.md) |
 | `radio reset` | Vuelve a los parámetros por defecto |
 | `echo <id> [largo]` | Pide un eco al nodo `id` con un cuerpo de `largo` bytes, de 4 a 239; por defecto, 16. Uno por vez |
+| `status_request` | Pide el estado a todos los nodos de la red ([trama](frame.md#pedido-de-estado)). Cada nodo lo retransmite una vez y responde con un `status_reply` que trae la ruta hasta él |
+| `status_request <id> [<vía> ...]` | Pide el estado al nodo `id` a través de los nodos `vía`, hasta 8, en orden desde este nodo; sin `vía`, a un vecino. La ruta es la del `route` de un `status_reply` anterior. Responde `status_reply` con `rtt`, o `status_lost`. Uno por vez |
 | `run <cantidad> <largo> <intervalo>` | Transmite una corrida de `cantidad` paquetes TEST (1 a 65535) con un cuerpo de `largo` bytes (8 a 239), separados por `intervalo` milisegundos (0 a 60000). Con intervalo 0, los paquetes salen seguidos |
 | `run stop` | Detiene la corrida en curso |
 | `wifi on`, `wifi off` | Enciende o apaga el punto de acceso |
@@ -441,13 +454,13 @@ Una línea de texto con palabras separadas por espacios, en minúscula. En el mo
 
 Las líneas tienen como máximo 200 caracteres, salvo `load_image`, que admite una imagen completa: 2226 caracteres con la imagen de 1097 bytes. El evento `program` puede superar los 200 caracteres.
 
-El nodo revisa cada línea en este orden y responde solo el primer error: el largo de la línea (`line_too_long`), el nombre del comando (`unknown_command`), la cantidad de argumentos de cada forma de la tabla (`usage`), las precondiciones del comando (`busy` y después `radio_failure` si la radio no arrancó) y por último los argumentos, de izquierda a derecha. En `radio`, que las claves y los valores formen pares se revisa junto con los argumentos. Una línea vacía o con solo espacios no tiene respuesta.
+El nodo revisa cada línea en este orden y responde solo el primer error: el largo de la línea (`line_too_long`), el nombre del comando (`unknown_command`), la cantidad de argumentos de cada forma de la tabla (`usage`), las precondiciones del comando (`busy` y después `radio_failure` si la radio no arrancó) y por último los argumentos, de izquierda a derecha. En `radio`, que las claves y los valores formen pares se revisa junto con los argumentos. Una línea vacía o con solo espacios no tiene respuesta. Tampoco una línea cuya primera palabra empieza con `{`, sea cual sea su largo: es un evento del propio nodo que el puerto serie de la computadora le devolvió. En Linux, el puerto devuelve lo que recibe hasta que el navegador lo configura, y un nodo con USB nativo, como la V4.3, tiene guardados para ese momento sus primeros eventos. Ese texto puede llegar cortado y sin fin de línea, así que el panel envía una línea vacía apenas abre el puerto, antes del primer comando.
 
-Todos los comandos leen los números con la misma gramática: sin signo, en decimal o en hexadecimal con el prefijo `0x` (o `0X`), con los dígitos en mayúscula o en minúscula. Un cero inicial no vuelve octal al número: `010` vale 10. Las excepciones son tres. `load_registers` admite además un signo menos delante del número. La frecuencia de `radio freq` es una fracción decimal, con dígitos y, opcionalmente, un punto seguido de más dígitos, como `915.9` o `923`. El `id` de `echo` tiene de uno a cuatro dígitos hexadecimales, sin `0x`. Un número mal escrito responde `usage`, con el uso del comando en `detail` (en `radio`, el de la clave); uno fuera del rango responde `out_of_range` con el rango en `detail`, aunque tenga más dígitos de los que caben en 32 bits. En `load_registers`, todo valor que no tenga una de las formas admitidas responde `out_of_range`. Por ejemplo, `radio sync 0x12` y `radio sync 18` fijan la misma palabra de sincronismo, y `radio sf -7` responde `usage`.
+Todos los comandos leen los números con la misma gramática: sin signo, en decimal o en hexadecimal con el prefijo `0x` (o `0X`), con los dígitos en mayúscula o en minúscula. Un cero inicial no vuelve octal al número: `010` vale 10. Las excepciones son tres. `load_registers` admite además un signo menos delante del número. La frecuencia de `radio freq` es una fracción decimal, con dígitos y, opcionalmente, un punto seguido de más dígitos, como `915.9` o `923`. El `id` de `echo` y los de `status_request` tienen de uno a cuatro dígitos hexadecimales, sin `0x`. Un número mal escrito responde `usage`, con el uso del comando en `detail` (en `radio`, el de la clave); uno fuera del rango responde `out_of_range` con el rango en `detail`, aunque tenga más dígitos de los que caben en 32 bits. En `load_registers`, todo valor que no tenga una de las formas admitidas responde `out_of_range`. Por ejemplo, `radio sync 0x12` y `radio sync 18` fijan la misma palabra de sincronismo, y `radio sf -7` responde `usage`.
 
-Durante una corrida, `radio` con argumentos, `echo`, `run <cantidad> <largo> <intervalo>` y `resend` responden `error` con motivo `busy`; mientras un eco del nodo espera su respuesta, también `echo` y `run <cantidad> <largo> <intervalo>`. `load_image` y `activate` se aceptan, pero la ráfaga y el HELLO esperan a que termine la suspensión de los HELLO.
+Durante una corrida, `radio` con argumentos, `echo`, `status_request`, `run <cantidad> <largo> <intervalo>` y `resend` responden `error` con motivo `busy`; mientras un eco del nodo espera su respuesta, también `echo`, `status_request` y `run <cantidad> <largo> <intervalo>`. `status_request` responde además `busy` con `"presence off"` mientras el operador tiene suspendidos los HELLO y, si es a un nodo, con `"status request pending"` mientras otro pedido a un nodo espera su respuesta. Sus identificadores tienen que ser de otros nodos y no repetirse; si no, responde `usage`. `load_image` y `activate` se aceptan, pero la ráfaga y el HELLO esperan a que termine la suspensión de los HELLO.
 
-Mientras los HELLO están suspendidos, el OLED tampoco se redibuja, para que sus bloqueos de unos 30 ms no demoren las respuestas de eco. Mientras dura la suspensión, el nodo tampoco retransmite los HELLO de otros nodos ([trama](frame.md#retransmisión)). Una corrida suspende los HELLO por su cuenta; cuando termina la última corrida que el nodo envía o recibe, los reanuda, salvo que el operador los haya suspendido, y el primero sale entre 1 y 3 s después, como al arrancar.
+Mientras los HELLO están suspendidos, el OLED tampoco se redibuja, para que sus bloqueos de unos 30 ms no demoren las respuestas de eco. Mientras dura la suspensión, el nodo tampoco retransmite ni responde los pedidos de estado de otros nodos. Una corrida suspende los HELLO por su cuenta; cuando termina la última corrida que el nodo envía o recibe, los reanuda, salvo que el operador los haya suspendido, y el primero sale entre 1 y 3 s después, como al arrancar.
 
 ## Métricas que salen de los eventos
 
@@ -457,8 +470,8 @@ Mientras los HELLO están suspendidos, el OLED tampoco se redibuja, para que sus
 | PDR de una corrida | `received / count` de `run_end` |
 | *Goodput* de una corrida | `received × size × 8 / duration`, con `received` de `run_end` en el receptor y `duration` de `run_done` en el emisor, en bits por segundo |
 | M1, tiempo de convergencia | En el panel, desde que envía `load_image` hasta que todos los nodos del grafo de conexiones anuncian la versión como activa. Como la activación la ordena el operador ([ADR 0011](../adrs/0011-implicit-activation-without-rollback.md)), se informa además separado en distribución (hasta que todos la anuncian como disponible) y activación (desde que el panel envía `activate`) |
-| M2, eficiencia de la inundación | Paquetes transmitidos por todos los nodos durante la actualización, según la diferencia de `tx` de sus `hello` y `relayed_hello`, dividido el mínimo teórico: fragmentos de la imagen por cantidad de nodos menos uno. Esa diferencia incluye los HELLO y sus retransmisiones; los `tx` de tipo `"fragment"` y `"report"` dan la parte que corresponde a la transferencia |
+| M2, eficiencia de la inundación | Paquetes transmitidos por todos los nodos durante la actualización, según la diferencia de `tx` de sus `status_reply` y, en un nodo conectado al panel, también de sus `status`, con cada `boot` como un contador en 0, dividido el mínimo teórico: fragmentos de la imagen por cantidad de nodos menos uno. Esa diferencia incluye los HELLO y los pedidos y las respuestas de estado. Como `status_reply` no trae la época, un `tx` menor que el anterior se toma como un reinicio del nodo; los `tx` de tipo `"fragment"` y `"report"` dan la parte que corresponde a la transferencia |
 | M3, pérdida y reparación | Por receptor: el porcentaje de fragmentos marcados en su primer reporte (`report_sent` con `round` 1, o `report_received`) y la cantidad de rondas de reparación, `reports` de su `image`. Un receptor cuyo `image` trae `reports` en 0 no perdió ningún fragmento |
-| M4, latencia de ida y vuelta | `rtt` de cada `echo`; cada `echo_lost` cuenta como pérdida |
+| M4, latencia de ida y vuelta | `rtt` de cada `echo`; cada `echo_lost` cuenta como pérdida. Según la cantidad de saltos, `rtt` de cada `status_reply` de un pedido a un nodo, con los saltos de su `route` más uno; cada `status_lost` cuenta como pérdida |
 | M6, calidad de enlace | `rssi` y `snr` de `hello`, `test_rx` y `echo` |
 | Prueba de comunicación | Con cada `echo`: `remote_rssi` y `remote_snr` para la ida, `rssi` y `snr` para la vuelta y `rtt`. Los bits útiles son `size × 8` por sentido de cada eco respondido; la tasa de bits útiles los divide por la suma de los `rtt` |

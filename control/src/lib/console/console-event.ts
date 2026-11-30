@@ -19,6 +19,7 @@ import {
   IMAGE_REJECTION_REASONS,
   KEY_KINDS,
   LNA_MODES,
+  MAXIMUM_ROUTE_LENGTH,
   MESSAGE_TYPES,
   NODE_ID_HEXADECIMAL_DIGITS,
   PRESENCE_STATES,
@@ -75,9 +76,7 @@ function optional<Schema extends z.ZodMiniType>(schema: Schema) {
 }
 
 const boardModelSchema = oneOf(BOARD_MODELS);
-/**
- * The model a neighbor announced: null before its first HELLO or for a code outside the contract.
- */
+/** The model a status reply tells: null for a code outside the contract. */
 const announcedBoardModelSchema = oneOf([...BOARD_MODELS, null]);
 export const lnaModeSchema = oneOf(LNA_MODES);
 const wifiStateSchema = oneOf(WIFI_STATES);
@@ -135,11 +134,11 @@ export const radioSettingsSchema = z.object({
   lna: oneOf([...LNA_MODES, null]),
 });
 
-const helloNeighborReportSchema = z.object(
+const reportedNeighborSchema = z.object(
   { id: nodeIdentifierSchema, rssi: numberSchema, snr: numberSchema },
   { error: 'un objeto { "id", "rssi", "snr" }' },
 );
-export type HelloNeighborReport = z.infer<typeof helloNeighborReportSchema>;
+export type ReportedNeighbor = z.infer<typeof reportedNeighborSchema>;
 
 const nodeIdentifierOrNullSchema = z.nullable(
   z
@@ -208,16 +207,10 @@ const statusEventSchema = z.extend(eventHeaderSchema, {
 const neighborEventSchema = z.extend(eventHeaderSchema, {
   ev: z.literal("neighbor"),
   id: nodeIdentifierSchema,
-  model: announcedBoardModelSchema,
-  /** Active version of the neighbor. */
-  version: numberSchema,
-  /** Available version of the neighbor. */
-  available: numberSchema,
-  /** Last VM fault of the neighbor since its activation; null when there was none. */
-  vm_fault: vmFaultOrNullSchema,
-  /** True when the program of the neighbor faulted between its last two HELLO messages. */
-  vm_failing: booleanSchema,
-  tx: numberSchema,
+  /** Active version of the neighbor; null until the node receives a HELLO from it. */
+  version: numberOrNullSchema,
+  /** Available version of the neighbor; null until the node receives a HELLO from it. */
+  available: numberOrNullSchema,
   rssi: numberSchema,
   snr: numberSchema,
   /** Milliseconds since the last packet received from the neighbor. */
@@ -242,8 +235,6 @@ const transmissionEventSchema = z
     index: optional(numberSchema),
     /** Only in "fragment" and "report": version of the image. */
     version: optional(numberSchema),
-    /** Only in "relayed_hello": the node whose HELLO was relayed; seq is its sequence. */
-    src: optional(nodeIdentifierSchema),
   })
   .check(
     z.refine(
@@ -258,50 +249,79 @@ const transmissionEventSchema = z
     z.refine((event) => event.type !== "report" || event.version !== undefined, {
       error: "una transmisión de tipo report debe incluir version",
     }),
-    z.refine((event) => event.type !== "relayed_hello" || event.src !== undefined, {
-      error: "una transmisión de tipo relayed_hello debe incluir src",
-    }),
   );
 
-/** What a HELLO announces about the node that sent it, in hello and relayed_hello. */
-const announcedStateFields = {
+/**
+ * A HELLO heard directly: its sender is a neighbor of the node. It carries only the versions; the
+ * rest of the state of its sender comes with a status reply.
+ */
+const helloEventSchema = z.extend(eventHeaderSchema, {
+  ev: z.literal("hello"),
   src: nodeIdentifierSchema,
   epoch: numberSchema,
   seq: numberSchema,
-  model: announcedBoardModelSchema,
   /** Active version of the sender. */
   version: numberSchema,
   /** Available version of the sender. */
   available: numberSchema,
-  vm_fault: vmFaultOrNullSchema,
-  vm_failing: booleanSchema,
-  /** Packets transmitted by the sender since it booted. */
-  tx: numberSchema,
-};
-
-/** How the sender of a HELLO hears each of its own neighbors. */
-const helloNeighborsSchema = z.array(helloNeighborReportSchema, {
-  error: 'una lista de objetos { "id", "rssi", "snr" }',
-});
-
-/** A HELLO heard directly: its sender is a neighbor of the node. */
-const helloEventSchema = z.extend(eventHeaderSchema, {
-  ev: z.literal("hello"),
-  ...announcedStateFields,
   rssi: numberSchema,
   snr: numberSchema,
   ferr: numberSchema,
-  neighbors: helloNeighborsSchema,
 });
 
+const routeSchema = z
+  .array(nodeIdentifierSchema, { error: "una lista de identificadores de nodo" })
+  .check(
+    z.maxLength(MAXIMUM_ROUTE_LENGTH, {
+      error: `una lista de a lo sumo ${MAXIMUM_ROUTE_LENGTH} identificadores de nodo`,
+    }),
+  );
+
 /**
- * A RELAYED_HELLO: the HELLO of a node that another node relayed. It carries no link quality, since
- * the frame came from the node that relayed it.
+ * A STATUS_REPLY addressed to the node as the requester: the state of the node `src`, which
+ * answered the status request `n` (docs/adrs/0016-status-request-with-route.md). It carries no link quality: unless the route
+ * is empty, the frame came from a node that relayed it.
  */
-const relayedHelloEventSchema = z.extend(eventHeaderSchema, {
-  ev: z.literal("relayed_hello"),
-  ...announcedStateFields,
-  neighbors: helloNeighborsSchema,
+const statusReplyEventSchema = z.extend(eventHeaderSchema, {
+  ev: z.literal("status_reply"),
+  /** The node whose state the reply carries. */
+  src: nodeIdentifierSchema,
+  /** Number of the request it answers. */
+  n: numberSchema,
+  /** The nodes between this node and `src`, in order from this node; empty for a neighbor. */
+  route: routeSchema,
+  /**
+   * Microseconds from the start of the request on the air to the reception of the reply, for the
+   * reply to the outstanding directed request; otherwise null.
+   */
+  rtt: numberOrNullSchema,
+  /** Null when the reply carries a model code outside the contract. */
+  model: announcedBoardModelSchema,
+  /** Active version of `src`. */
+  version: numberSchema,
+  /** Available version of `src`. */
+  available: numberSchema,
+  /** Last VM fault of `src` since its activation; null when there was none. */
+  vm_fault: vmFaultOrNullSchema,
+  /** True when the program of `src` faulted since its last HELLO. */
+  vm_failing: booleanSchema,
+  /** Packets transmitted by `src` since it booted. */
+  tx: numberSchema,
+  /** How `src` hears each of its own neighbors. */
+  neighbors: z.array(reportedNeighborSchema, {
+    error: 'una lista de objetos { "id", "rssi", "snr" }',
+  }),
+});
+
+/** The deadline of a directed status request passed without its reply. */
+const statusLostEventSchema = z.extend(eventHeaderSchema, {
+  ev: z.literal("status_lost"),
+  dst: nodeIdentifierSchema,
+  n: numberSchema,
+  /** Transmissions from this node to `dst`: the nodes of the route plus one. */
+  hops: numberSchema,
+  /** Deadline in milliseconds. */
+  timeout: numberSchema,
 });
 
 const echoServedEventSchema = z.extend(eventHeaderSchema, {
@@ -542,10 +562,7 @@ const activationEventSchema = z.extend(eventHeaderSchema, {
   version: numberSchema,
   previous: numberSchema,
   cause: activationCauseSchema,
-  /**
-   * With "hello", "relayed_hello" and "neighbor": the node that announced the version; otherwise
-   * null.
-   */
+  /** With "hello" and "neighbor": the neighbor that announced the version; otherwise null. */
   src: nodeIdentifierOrNullSchema,
 });
 
@@ -580,10 +597,11 @@ export const consoleEventSchema = z.discriminatedUnion("ev", [
   neighborEventSchema,
   transmissionEventSchema,
   helloEventSchema,
-  relayedHelloEventSchema,
   echoServedEventSchema,
   echoEventSchema,
   echoLostEventSchema,
+  statusReplyEventSchema,
+  statusLostEventSchema,
   runStartEventSchema,
   runDoneEventSchema,
   testReceptionEventSchema,
@@ -618,7 +636,8 @@ export type EchoEvent = ConsoleEventOf<"echo">;
 export type EchoLostEvent = ConsoleEventOf<"echo_lost">;
 export type RunEndEvent = ConsoleEventOf<"run_end">;
 export type HelloEvent = ConsoleEventOf<"hello">;
-export type RelayedHelloEvent = ConsoleEventOf<"relayed_hello">;
+export type StatusReplyEvent = ConsoleEventOf<"status_reply">;
+export type StatusLostEvent = ConsoleEventOf<"status_lost">;
 export type NeighborEvent = ConsoleEventOf<"neighbor">;
 export type FragmentReceptionEvent = ConsoleEventOf<"fragment_rx">;
 export type ReportSentEvent = ConsoleEventOf<"report_sent">;
