@@ -17,6 +17,7 @@ function statusReply(
   route: string[],
   roundTrip: number | null,
   number = 7,
+  neighbors: readonly string[] = ["00B2"],
 ): ConsoleEvent {
   return {
     t: 1000,
@@ -31,7 +32,7 @@ function statusReply(
     vm_fault: "division_by_zero",
     vm_failing: true,
     tx: 120,
-    neighbors: [{ id: "00B2", rssi: -70, snr: 6.25 }],
+    neighbors: neighbors.map((id) => ({ id, rssi: -70, snr: 6.25 })),
   };
 }
 
@@ -144,10 +145,13 @@ describe("listStatusRequestTargets", () => {
       [statusReply("00B2", ["00E5"], null), NOW + 30],
     ]);
     expect(listStatusRequestTargets(state, NOW + 40)).toEqual([
-      // A neighbor that has not answered yet: its HELLO does not tell its model.
+      // A neighbor that has not answered yet: its HELLO tells its versions and nothing else.
       {
         id: "00A7",
         model: null,
+        activeVersion: 0,
+        availableVersion: 0,
+        virtualMachine: null,
         route: [],
         hops: 1,
         lastReplyHostTime: null,
@@ -156,6 +160,10 @@ describe("listStatusRequestTargets", () => {
       {
         id: "00B2",
         model: "V4.3",
+        // The versions of a neighbor are those of its HELLO, which is fresher than its reply.
+        activeVersion: 0,
+        availableVersion: 0,
+        virtualMachine: { vmFault: "division_by_zero", vmFailing: true },
         route: [],
         hops: 1,
         lastReplyHostTime: NOW + 30,
@@ -164,6 +172,9 @@ describe("listStatusRequestTargets", () => {
       {
         id: "00C3",
         model: "V4.3",
+        activeVersion: 3,
+        availableVersion: 4,
+        virtualMachine: { vmFault: "division_by_zero", vmFailing: true },
         route: ["00B2"],
         hops: 2,
         lastReplyHostTime: NOW + 20,
@@ -172,12 +183,51 @@ describe("listStatusRequestTargets", () => {
       {
         id: "00D4",
         model: "V4.3",
+        activeVersion: 3,
+        availableVersion: 4,
+        virtualMachine: { vmFault: "division_by_zero", vmFailing: true },
         route: ["00B2", "00C3"],
         hops: 3,
         lastReplyHostTime: NOW + 10,
         lastDirected: expect.objectContaining({ outcome: "answered", hops: 3 }),
       },
     ]);
+  });
+
+  it("reaches a node that never answered through the nearest node that lists it as a neighbor", () => {
+    const heardBy = (source: string, route: string[], neighbors: string[]): ConsoleEvent =>
+      statusReply(source, route, null, 7, neighbors);
+    const state: NodeState = {
+      ...stateAfter([
+        [hello("F8CD"), NOW],
+        // F8CD hears F604, whose own reply did not arrive, and the node that asks.
+        [heardBy("F8CD", [], ["D6D8", "F604"]), NOW + 10],
+        // A farther node lists it too: the shorter route wins.
+        [heardBy("00C3", ["F8CD"], ["F8CD", "F604"]), NOW + 20],
+      ]),
+      identifier: "D6D8",
+    };
+    const targets = listStatusRequestTargets(state, NOW + 30);
+    expect(targets.map((target) => target.id)).toEqual(["F8CD", "00C3", "F604"]);
+    expect(targets[2]).toEqual({
+      id: "F604",
+      model: null,
+      activeVersion: null,
+      availableVersion: null,
+      virtualMachine: null,
+      route: ["F8CD"],
+      hops: 2,
+      lastReplyHostTime: null,
+      lastDirected: null,
+    });
+    // A route never passes through the node it leads to: 00C3 is not a way to F8CD.
+    expect(targets[0]).toMatchObject({ id: "F8CD", route: [], hops: 1 });
+    // Once the reply of F8CD expires, nothing tells the way to F604.
+    expect(
+      listStatusRequestTargets(state, NOW + 20 + REMOTE_NODE_EXPIRY_MILLISECONDS + 1).map(
+        (target) => target.id,
+      ),
+    ).toEqual([]);
   });
 
   it("finds the last status reply of a node until it expires", () => {

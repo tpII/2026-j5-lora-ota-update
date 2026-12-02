@@ -72,8 +72,11 @@ export class SerialConsoleTransport implements ConsoleTransport {
       bufferSize: SERIAL_BUFFER_SIZE,
     });
     try {
-      // Release DTR and RTS: on these boards they drive the reset and boot pins of the ESP32.
-      await this.#port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
+      // Release DTR and RTS: on these boards they drive the reset and boot pins of the ESP32, and
+      // RTS without DTR is the reset. RTS goes first, in a call of its own: a browser that drops
+      // the two signals of one call one after the other, DTR first, would reset the node.
+      await this.#port.setSignals?.({ requestToSend: false });
+      await this.#port.setSignals?.({ dataTerminalReady: false });
     } catch {
       // Some adapters do not support the control signals; the console works without them.
     }

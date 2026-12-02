@@ -94,7 +94,7 @@ function createTransport() {
 }
 
 describe("SerialConsoleTransport", () => {
-  it("opens the port at the baud rate of the contract, 8N1, and releases DTR and RTS", async () => {
+  it("opens the port at the baud rate of the contract, 8N1, and releases RTS and then DTR", async () => {
     const { port, transport, receiver } = createTransport();
     await transport.open(receiver);
     expect(port.openOptions).toMatchObject({
@@ -103,7 +103,8 @@ describe("SerialConsoleTransport", () => {
       stopBits: 1,
       parity: "none",
     });
-    expect(port.signals).toEqual([{ dataTerminalReady: false, requestToSend: false }]);
+    // RTS first: RTS asserted without DTR resets the board.
+    expect(port.signals).toEqual([{ requestToSend: false }, { dataTerminalReady: false }]);
     expect(transport.description).toBe("USB 10C4:EA60");
   });
 
