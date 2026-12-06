@@ -1,0 +1,28 @@
+sender_export,receiver_export,time,street,distance_m,requester,requester_model,responder,sf,cr,power_dbm,count,requested,answered,pdr_round_trip,served_at_responder,forward_rssi_avg,forward_snr_avg,reverse_rssi_avg,reverse_snr_avg,rtt_avg_ms,status,notes
+01,01,15:48,4,452,F8CD,V2,EF35,7,5,20,100,26,0,0,,,,,,,stopped,Prueba 1 receptor baja potencia
+02,01,15:50,4,452,F8CD,V2,EF35,7,5,20,100,100,84,0.84,90,-110.1,-1.34,-107.5,-0.68,33.0,finished,Prueba uno Juan fuera de la vía; receptor EF35 (V2) a 20 dBm
+03,02,15:56,4,452,F8CD,V2,D6D8,7,5,10,100,100,70,0.7,,-107.4,-1.83,-95.8,4.55,31.4,finished,Prueba SF7 potencia 10dBm; receptor exportado antes de terminar
+04,02,15:58,4,452,F8CD,V2,D6D8,7,5,15,100,100,90,0.9,,-100.8,2.89,-93.6,5.08,31.4,finished,Prueba a15dBm
+05,03,16:00,4,452,F8CD,V2,D6D8,7,5,20,100,100,91,0.91,,-99.4,4.33,-92.4,5.55,31.4,finished,SF7 máxima potencia; el receptor registró 183 pedidos de las series a 15 y 20 dBm juntas
+06,04,16:01,4,452,F8CD,V2,D6D8,10,5,10,50,50,49,0.98,49,-104.4,-0.23,-95.6,6.11,191.2,finished,Sf10 por 10dBm
+07,05,16:11,7,856,F8CD,V2,D6D8,7,5,10,50,50,27,0.54,27,-109.9,-3.86,-98.6,3.4,31.4,finished,Prueba 1 en 7 10dBm
+08,06,16:14,7,856,F8CD,V2,D6D8,7,5,15,50,50,30,0.6,30,-108.8,-2.95,-102.6,1.71,31.4,finished,Sf 7 15dBm
+09,07,16:17,7,856,F8CD,V2,D6D8,7,5,20,50,50,26,0.52,27,-109.7,-4.55,-105.1,0.52,31.4,finished,Potencia máx SF7 calle 7
+10,08,16:18,7,856,F8CD,V2,D6D8,7,8,20,50,50,46,0.92,46,-102,1.64,-95.8,3.96,42.2,finished,Sf 7 Cr 4/8 pot 20 cake 7
+11,09,16:20,7,856,F8CD,V2,D6D8,10,5,20,50,50,44,0.88,44,-108.5,-4.5,-103.6,2.1,191.3,finished,Avenida 7 SF 10 pot max Cr 48
+12,10,16:30,10,1290,F8CD,V2,D6D8,7,5,10,50,50,4,0.08,4,-113.3,-7.44,-101.3,2.25,31.4,finished,Calle 10 sf 7 pot min
+13,12,16:34,10,1290,F8CD,V2,D6D8,12,8,10,50,50,27,0.54,27,-118,-14.8,-111,-2.33,873.5,finished,SF12 4/8 a 10 dBm (la nota original dice «mal hecha»)
+14,13,16:37,10,1290,F8CD,V2,D6D8,10,5,10,50,50,12,0.24,12,-116.8,-12.35,-108.1,-0.63,191.3,finished,Sf10 pot 10
+,14,16:39,10,1290,F8CD,V2,D6D8,7,5,15,50,,,,25,-112.4,-6.46,,,,receiver_only,Solo exportación del receptor; 25 pedidos servidos de 50
+15,15,16:41,10,1290,F8CD,V2,D6D8,10,5,15,50,50,43,0.86,43,-111.2,-7.24,-105.5,0.8,191.3,finished,Sf 10 pot 15
+16,16,16:43,10,1290,F8CD,V2,D6D8,7,5,20,50,50,39,0.78,40,-109.2,-3.49,-102.8,0.97,31.4,finished,Sf 7 pot max
+17,17,16:44,10,1290,F8CD,V2,D6D8,10,5,20,50,50,47,0.94,47,-109.2,-4.84,-103.8,1.65,191.3,finished,Sf 10 pot max
+18,,16:53,13,1696,F8CD,V2,D6D8,7,5,15,50,31,0,0,,,,,,,stopped,Calle 13 15dBm no anda
+19,,16:54,13,1696,F8CD,V2,D6D8,7,5,20,50,22,0,0,,,,,,,stopped,SF7 POT MAX NO LLEGA
+20,18,16:56,13,1696,F8CD,V2,D6D8,10,5,20,50,50,5,0.1,5,-119.4,-15.55,-119,-10.4,191.2,finished,SF 10 POT MAX CALLE 13
+21,19,17:01,13,1696,F8CD,V2,D6D8,10,8,20,50,50,5,0.1,5,-121.2,-17.05,-119.6,-8.8,252.7,finished,Cr
+22,20,17:03,13,1696,F8CD,V2,D6D8,12,8,20,25,25,6,0.24,6,-125.8,-20.96,-125.1,-13.96,873.4,finished,Parámetros máximo
+23,21,17:11,13,1696,F604,V4.3,D6D8,12,8,20,25,25,19,0.76,21,-116.2,-12.29,-108.5,-7.8,874.3,finished,Sf 12 pot 20dBm
+24,22,17:23,16,2142,F604,V4.3,D6D8,12,8,25,25,25,9,0.36,19,-115.9,-13.17,-117.7,-19.44,874.3,finished,Sf12 Cr 8 pot 25
+25,23,17:26,16,2142,F604,V4.3,D6D8,12,8,28,25,25,16,0.64,18,-115.4,-11.86,-116.2,-15.64,874.3,finished,V4 max
+26,24,17:38,19,2540,F604,V4.3,D6D8,12,8,28,10,10,0,0,9,,,,,,finished,V4 máximo
