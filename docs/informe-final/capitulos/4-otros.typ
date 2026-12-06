@@ -11,18 +11,18 @@ Cada nodo es una placa Heltec con su antena, sin partes construidas aparte (@sec
   image("../fotos/line_test_node_display.jpg", width: 55%),
 ) <fig-linea-oled>
 
-Las dos fotos siguientes son de la prueba de las capacidades de comunicación de LoRa de octubre (@sec-campo).
+Las dos fotos siguientes son de la prueba de comunicación de octubre (@sec-campo).
 
 #grid(
   columns: (1fr, 1fr),
   column-gutter: 1.2em,
   align: top,
   figure(
-    caption: [Fotografía de un Heltec WiFi LoRa 32 V4.3 desde Av.~1.],
+    caption: [Fotografía de una Heltec WiFi LoRa 32 V4.3 desde la avenida 1.],
     image("../fotos/72-1.jpg", height: 8cm),
   ),
   figure(
-    caption: [Fotografía de un Heltec WiFi LoRa 32 V2 desde C.~4.],
+    caption: [Fotografía de una Heltec WiFi LoRa 32 V2 desde la calle 4.],
     image("../fotos/72-4.jpeg", height: 8cm),
   ),
 )
@@ -87,8 +87,8 @@ Las capturas corresponden al panel de la @sec-panel con nodos simulados, por lo 
 == Videos <sec-video>
 
 Hay un par de videos correspondientes a las pruebas con mallas.
-- En #link("https://jms.ar/tdp2-mallas-1") se muestra el estado de la conexión entre 4 nodos en bus.
-- En #link("https://jms.ar/tdp2-mallas-2") se muestra la distribución y activación de un programa en malla.
+- En #link("https://jms.ar/tdp2-mallas-1") se muestra el estado de la conexión entre cuatro nodos en línea.
+- En #link("https://jms.ar/tdp2-mallas-2") se muestra la distribución y la activación de un programa en la malla.
 
 == Enlaces <sec-enlaces>
 

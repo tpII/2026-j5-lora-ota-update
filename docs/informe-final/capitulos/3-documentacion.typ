@@ -206,11 +206,11 @@ Las dependencias del panel quedan fijadas en ```txt control/package.json``` y ``
 
 #set heading(outlined: true)
 
-== Caso de uso:
+== Casos de uso
 
 === Actualización de un programa <sec-caso-de-uso>
 
-El caso de uso recorre la función central del proyecto, que en la @fig-funciones abarca la transferencia, la activación y la micro VM. El operador tiene el panel conectado al nodo A, que por eso es el nodo origen, y el nodo B es un vecino de A sin computadora. Los mensajes que intercambian son los de la @fig-secuencia, y la @tabla-caso-de-uso indica qué software y qué hardware interviene en cada uno de sus pasos.
+El caso de uso recorre la función central del proyecto, que en la @fig-funciones abarca la transferencia, la activación y la micro VM. El operador tiene el panel conectado al nodo A, que por eso es el nodo origen, y el nodo B es un vecino de A sin computadora. Los mensajes que intercambian son los de la @fig-secuencia, y la @tabla-caso-de-uso indica qué software y qué hardware intervienen en cada uno de sus pasos.
 
 #figure(caption: [Software y hardware que intervienen en cada paso de la @fig-secuencia.], {
   set par(justify: false)

@@ -84,7 +84,7 @@ Un nodo quedó fijo en la esquina de 72 y 1 y otro, móvil, se detuvo en las esq
   ) <tabla-distancias>],
 )
 
-En cada punto el móvil pidió series de ecos de 4 bytes (tramas de 20 bytes), de 100, 50, 25 o 10 ecos según el tiempo disponible, a 915,9 MHz y 500 kHz, con las combinaciones de SF, tasa de código y potencia de la @tabla-campo. Cada serie da la PDR de ida y vuelta (respuestas recibidas sobre pedidos), la PDR de ida (pedidos servidos en el nodo fijo), el RSSI y la SNR en los dos sentidos y el RTT.
+En cada punto el móvil pidió series de ecos de 4 bytes (tramas de 20 bytes), de 100, 50, 25 o 10 ecos según el tiempo disponible, a 915,9 MHz y 500 kHz, con las combinaciones de SF, tasa de código y potencia de la @tabla-campo. Cada serie da la PDR de ida y vuelta (respuestas recibidas sobre pedidos), la PDR de ida (pedidos servidos en el nodo fijo), el RSSI y el SNR en los dos sentidos y el RTT. La @fig-campo-pdr y la @fig-campo-rssi resumen los resultados según la distancia.
 
 #let serie(modelo, sf, cr, potencias) = {
   let filas = campo.filter(r => (
@@ -187,14 +187,14 @@ Con estas mediciones se concluye que:
 - *Comparación con el informe de 2025.* Aquel grupo, a 125 kHz, obtuvo 50 % a 1250 m con 10 dBm y SF7, y 40 % a 2750 m con 20 dBm y SF12. En esta campaña, a 500 kHz y en una avenida urbana, se obtuvo 8 % a 1290 m con 10 dBm y SF7 y 78 % con 20 dBm. Con la V4.3 a 28 dBm y SF12, el alcance vuelve al orden de los 2,1 a 2,5 km de aquel informe. La diferencia se atribuye sobre todo al mayor ancho de banda, que la regulación no permite reducir (@sec-decisiones).
 - *Tasa de código.* A 856 m con SF7 y 20 dBm, pasar de CR 4/5 a 4/8 subió la PDR de 52 % a 92 %. A 1696 m con SF10 no cambió nada: 10 % con las dos.
 - *Latencia (M4).* El RTT medio fue de 31,4 ms a SF7, 191,3 ms a SF10 y 873,5 ms a SF12 con CR 4/8, contra dos tiempos de aire de 28,3, 185,3 y 856,1 ms: el procesamiento de un eco cuesta entre 3 y 17 ms, más a mayor SF.
-- *Asimetría en el extremo móvil.* A 2142 y 2540 m, la SNR de vuelta fue entre 4 y 6 dB peor que la de ida con RSSI parecidos. A igual señal, peor SNR significa más ruido en el receptor móvil, que estaba junto a una computadora y al tránsito de la avenida. Explica que a 2540 m el fijo oyera 9 de 10 pedidos y el móvil ninguna respuesta.
+- *Asimetría en el extremo móvil.* A 2142 y 2540 m, el SNR de vuelta fue entre 4 y 6 dB peor que el de ida con RSSI parecidos. A igual señal, peor SNR significa más ruido en el receptor móvil, que estaba junto a una computadora y al tránsito de la avenida. Explica que a 2540 m el fijo oyera 9 de 10 pedidos y el móvil ninguna respuesta.
 
 El barrido de potencia con tramas largas en un punto fijo, que el plan preveía como prueba aparte, no se repitió. La caracterización del alcance según la potencia y el SF con estas mismas placas ya la hicieron los estudiantes del año pasado sobre el camino a Punta Lara @tdp2_2025, y el mal tiempo de los días previos a la entrega de octubre dejó una sola salida posible, que se destinó a la avenida 72. La escalera de potencia con ecos a tres distancias de la @tabla-campo cubre lo que ese barrido habría medido, salvo el efecto del largo de la trama, que queda cubierto por la prueba de capacidad.
 
 #pagebreak()
 == Prueba de capacidad completa <sec-capacidad>
 
-La prueba de capacidad se hizo con `EF35` (V2) y `D6D8` (V4.3) conectadas por USB a la misma computadora y a un metro una de otra: el receptor veía entre −27 y −35 dBm. Parámetros: 915,9 MHz, 500 kHz, CR 4/5, cuerpos de 239 bytes (tramas de 255), 300 paquetes seguidos por punto y SF7 a SF12, con la V2 a +2 dBm y la V4.3 a +4 dBm con el LNA puenteado. El panel recorrió los seis puntos en 21 min por dirección, primero con la V2 como emisor y después con la V4.3. Las medidas se detallan en la @tabla-capacidad.
+La prueba de capacidad se hizo con `EF35` (V2) y `D6D8` (V4.3) conectadas por USB a la misma computadora y a un metro una de otra: el receptor veía entre −27 y −35 dBm. Parámetros: 915,9 MHz, 500 kHz, CR 4/5, cuerpos de 239 bytes (tramas de 255), 300 paquetes seguidos por punto y SF7 a SF12, con la V2 a +2 dBm y la V4.3 a +4 dBm con el LNA puenteado. El panel recorrió los seis puntos en 21 min por dirección, primero con la V2 como emisor y después con la V4.3. Las medidas se detallan en la @tabla-capacidad, y la @fig-capacidad compara el goodput de cada punto con la cota de Semtech.
 
 #let sentido(nombre) = capacidad.filter(r => r.direction == nombre).sorted(key: r => int(r.sf))
 
@@ -245,7 +245,7 @@ La @fig-linea-grafo muestra el grafo de conexiones que armó el panel. De `F8CD`
 
 === Latencia según la cantidad de saltos (M4)
 
-El pedido de estado dirigido a cada nodo dio los RTT de la @tabla-linea-rtt. Cada salto agrega entre 190 y 210 ms, que corresponden casi por completo al tiempo de aire del pedido y de la respuesta con esta modulación, de unos 70 y 110 ms según la fórmula de Semtech. Es una consulta por nodo, sin repeticiones.
+El pedido de estado dirigido a cada nodo dio los RTT de la @tabla-linea-rtt, que el panel mostró como en la @fig-linea-rtt. Cada salto agrega entre 190 y 210 ms, que corresponden casi por completo al tiempo de aire del pedido y de la respuesta con esta modulación, de unos 70 y 110 ms según la fórmula de Semtech. Es una consulta por nodo, sin repeticiones.
 
 #grid(
   columns: (1fr, 1fr),
@@ -300,7 +300,7 @@ Desde `D6D8` se cargaron varias imágenes de un solo fragmento, de 107 y de 158 
 
 El programa de esa imagen produce una división por cero. La falla se vio en el OLED del nodo (@fig-linea-oled) y en el grafo de conexiones, que la marcó en `D6D8`, `F8CD` y `F604` con sus respuestas de estado, lo que confirma además que esos nodos ejecutaban el programa nuevo. En `F6F8` el mismo programa no falló, porque divide por el valor que lee de un pin y el circuito externo de la @fig-linea-circuito, con una resistencia de _pull-up_, hace que ese pin lea 1.
 
-Las métricas M1, M2 y M3 de estas actualizaciones no se guardaron, porque el tiempo de la salida no alcanzó para repetir la prueba. Sus valores dependen de los parámetros de radio y de la disposición de los nodos, de modo que los de una sola prueba habrían sido apenas una aproximación. También se intentó probar las topologías de estrella y anillo. Lo complicado fue lograr la topología: resultó muy difícil lograr que los nodos en cada punta de la estrella no escuchen un #msg("HELLO") perdido de otro nodo.
+Las métricas M1, M2 y M3 de estas actualizaciones no se guardaron, porque el tiempo de la salida no alcanzó para repetir la prueba. Sus valores dependen de los parámetros de radio y de la disposición de los nodos, de modo que los de una sola prueba habrían sido apenas una aproximación. También se intentó probar las disposiciones en estrella y en anillo, pero no se llegó a armarlas, porque resultó muy difícil evitar que los nodos de cada punta de la estrella escucharan algún #msg("HELLO") de otro nodo.
 
 El método de medición de la actualización tiene estos límites, que valen para cualquier resultado:
 

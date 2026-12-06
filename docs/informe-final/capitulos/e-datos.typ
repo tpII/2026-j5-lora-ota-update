@@ -3,7 +3,7 @@
 
 = Datos de las mediciones <apendice-datos>
 
-== Prueba de campo de octubre
+== Prueba de comunicación de octubre
 
 #figure(
   caption: [Series de ecos de la campaña de campo, en orden cronológico. PDR de ida y vuelta: respuestas sobre pedidos; «servidos»: pedidos que llegaron al nodo fijo. RSSI en dBm y SNR en dB, promedio de la serie, ida y vuelta.],

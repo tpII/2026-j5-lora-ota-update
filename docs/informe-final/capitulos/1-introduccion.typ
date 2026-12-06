@@ -4,9 +4,9 @@
 
 == Introducción
 
-Las redes de dispositivos embebidos distribuidos a lo largo de un territorio, como sensores agrícolas, estaciones meteorológicas o nodos de telemetría, comparten un problema práctico: una vez instalados, actualizar el software que ejecutan exige que un operario se movilice hasta cada uno de los nodos. La actualización remota OTA resulta una solución atractiva a ese problema. Típicamente, las actualizaciones OTA se realizan sobre WiFi o red celular, como es el caso de los teléfonos celulares, pero eso limita el alcance y la complejidad de los dispositivos. LoRa, en cambio, ofrece kilómetros de alcance a cambio de tasas de datos de unos pocos kilobits por segundo y paquetes de a lo sumo 255 bytes.
+Las redes de dispositivos embebidos distribuidos a lo largo de un territorio, como sensores agrícolas, estaciones meteorológicas o nodos de telemetría, comparten un problema práctico: una vez instalados, actualizar el software que ejecutan exige que un operador se movilice hasta cada uno de los nodos. La actualización remota OTA resulta una solución atractiva a ese problema. Típicamente, las actualizaciones OTA se realizan sobre WiFi o red celular, como es el caso de los teléfonos celulares, pero eso limita el alcance y aumenta la complejidad de los dispositivos. LoRa, en cambio, ofrece kilómetros de alcance a cambio de tasas de datos de unos pocos kilobits por segundo y paquetes de a lo sumo 255 bytes.
 
-El problema tiene antecedentes en las redes de sensores inalámbricos, donde protocolos como Deluge @hui2004deluge y Trickle @levis2004trickle resolvieron la propagación de código sobre radiofrecuencia de baja potencia mediante diseminación epidémica y reenvío selectivo. Este proyecto toma esas ideas y las lleva a un escenario acotado --- una red de microcontroladores ESP32 con antenas LoRa donde se distribuye un _símil firmware_: programas para una VM ligera que cada nodo ejecuta.
+El problema tiene antecedentes en las redes de sensores inalámbricos, donde protocolos como Deluge @hui2004deluge y Trickle @levis2004trickle resolvieron la propagación de código sobre radiofrecuencia de baja potencia mediante diseminación epidémica y reenvío selectivo. Este proyecto toma esas ideas y las lleva a un escenario acotado: una red de microcontroladores ESP32 con antenas LoRa donde se distribuye un _símil firmware_, es decir, programas para una VM ligera que cada nodo ejecuta.
 
 El sistema que se entrega es una red de placas Heltec WiFi LoRa 32 en la que todos los nodos ejecutan el mismo firmware y ninguno tiene un rol fijo. El operador escribe un programa en el panel de control, una aplicación web que se conecta a cualquier nodo por USB o por WiFi, lo firma como imagen y lo carga en ese nodo. La red distribuye la imagen por LoRa de vecino en vecino, repara los fragmentos que se pierden y, cuando el operador da la orden, todos los nodos pasan a ejecutar el programa nuevo en su micro VM. Desde el mismo panel se observa el estado de toda la red, incluidos los nodos que quedan fuera del alcance de radio del nodo conectado, y se miden los enlaces y cada actualización.
 
@@ -27,9 +27,9 @@ En particular, los *objetivos principales* se desglosan en:
 + permitir que cualquier nodo actúe como origen de una actualización al conectarlo por USB o por WiFi#footnote[El plan solo preveía la conexión por USB; la conexión por WiFi se agregó a pedido de la cátedra (@sec-cambios-catedra).] <footnote-serial-wifi> a la computadora, sin roles fijos;
 + implementar las herramientas necesarias para analizar métricas de desempeño y correctitud y analizar los resultados;
 + desarrollar un panel de control que se conecte por USB o por WiFi@footnote-serial-wifi a cualquier nodo para cargar programas, observar el estado de la red y visualizar las métricas;
-+ asegurar el origen de los programas mediante firma digital de la imagen, autenticación de cada paquete para evitar manipulaciones externas.
++ asegurar el origen de los programas mediante firma digital de la imagen y autenticación de cada paquete, para evitar manipulaciones externas.
 
-Además, se define como *objetivos secundarios*:
+Además, se definen como *objetivos secundarios*:
 #set enum(numbering: "a)")
 + extender el protocolo a tres o más nodos en malla, con retransmisión multisalto, control de colisiones entre retransmisores y descubrimiento automático de los nodos de la red mediante mensajes periódicos de presencia;
 + extender las métricas definidas a una red en malla y analizar los resultados;
@@ -40,9 +40,9 @@ Además, se define como *objetivos secundarios*:
 
 *Requerimientos funcionales*
 #enum(numbering: "RF1)")[
-  *Ejecución continua*. Cada nodo debe ejecutar de forma permanente el programa que tiene activo, y sus resultados deben poder observarse desde una PC conectada a cualquier nodo de la red.
+  *Ejecución continua*. Cada nodo debe ejecutar de forma permanente el programa que tiene activo, y sus resultados deben poder observarse desde una computadora conectada a cualquier nodo de la red.
 ][
-  *Carga*. Un operador debe poder cargar una nueva versión de programa desde una PC conectada por USB o por WiFi@footnote-serial-wifi a cualquier nodo, sin que ese nodo requiera un rol, un firmware o una configuración distintos de los demás.
+  *Carga*. Un operador debe poder cargar una nueva versión de programa desde una computadora conectada por USB o por WiFi@footnote-serial-wifi a cualquier nodo, sin que ese nodo requiera un rol, un firmware o una configuración distintos de los demás.
 ][
   *Distribución*. Toda versión cargada en un nodo debe llegar completa e idéntica a todos los demás nodos de la red, aun cuando el enlace de radio pierda paquetes.
 ][
@@ -54,11 +54,11 @@ Además, se define como *objetivos secundarios*:
 ][
   *Aislamiento de fallas*. Un programa defectuoso (lazo infinito, división por cero, acceso inválido) no debe impedir que el nodo siga participando de la red ni recibiendo actualizaciones. El error debe quedar registrado y ser visible para el operador.
 ][
-  *Verificabilidad*. Debe poder comprobarse desde la PC que el resultado que produce cada nodo es el esperado para el programa y la versión que tiene activos.
+  *Verificabilidad*. Debe poder comprobarse desde la computadora que el resultado que produce cada nodo es el esperado para el programa y la versión que tiene activos.
 ][
   *Reinicio*. Un nodo que se reinicia debe quedar en un estado conocido, informarlo al resto de la red y volver a la versión vigente de forma automática, sin intervención del operador.
 ][
-  *Observabilidad*. Desde una PC conectada a cualquier nodo, el operador debe poder conocer la versión que ejecuta cada nodo, sus últimos resultados, sus errores, el progreso de la actualización en curso y la calidad de los enlaces de radio.
+  *Observabilidad*. Desde una computadora conectada a cualquier nodo, el operador debe poder conocer la versión que ejecuta cada nodo, sus últimos resultados, sus errores, el progreso de la actualización en curso y la calidad de los enlaces de radio.
 ][
   *Registro de métricas*. El sistema debe registrar por sí mismo los datos necesarios para calcular las métricas de la @tabla-metricas y permitir exportarlos.
 ][
@@ -73,11 +73,11 @@ Además, se define como *objetivos secundarios*:
 #enum(numbering: "RNF1)")[
   *Tiempo*. No hay requerimientos de tiempo real estricto. Sí se exige que la ejecución de un programa nunca demore la atención de la radio más allá de una cota fija, de modo que ningún paquete se pierda por culpa del programa, y que una actualización completa entre dos nodos se complete en un tiempo compatible con una demostración en vivo.
 ][
-  *Autonomía*. El sistema debe funcionar sin conexión a Internet. Una actualización ya iniciada debe completarse aunque la PC se desconecte del nodo origen.
+  *Autonomía*. El sistema debe funcionar sin conexión a Internet. Una actualización ya iniciada debe completarse aunque la computadora se desconecte del nodo origen.
 ][
   *Uniformidad*. Todos los nodos deben correr el mismo código fuente, compilado una vez por cada modelo de placa#footnote[El plan preveía un único modelo de placa; después se sumaron placas de un segundo modelo (@sec-decisiones).], sin variantes por rol, y el diseño debe admitir al menos cuatro nodos sin cambios en él.
 ][
-  *Entregables*. El firmware se entrega como proyecto de Arduino, según lo requiere la cátedra. El panel de control debe poder ejecutarse sin conexión a Internet en una PC con navegador basado en Chromium y conectarse a un nodo por USB o por WiFi@footnote-serial-wifi.
+  *Entregables*. El firmware se entrega como proyecto de Arduino, según lo requiere la cátedra. El panel de control debe poder ejecutarse sin conexión a Internet en una computadora con navegador basado en Chromium y conectarse a un nodo por USB o por WiFi@footnote-serial-wifi.
 ][
   *Regulación*. El sistema debe operar en la banda de uso libre de 915 a 928 MHz vigente en Argentina según la Res. ENACOM 4653/2019 @enacom_915, lo que con estas placas implica canales de 500 kHz#footnote[El plan no precisaba la resolución ni el ancho del canal; se agregaron en el informe de avance de octubre (@sec-decisiones).].
 ]
@@ -96,7 +96,7 @@ El plan definió además las métricas de la @tabla-metricas, que la red mide po
     table.header([*Métrica*], [*Definición*], [*Unidad*], [*Método*]),
     table.hline(),
     [M1.\ Tiempo de convergencia],
-    [Desde que la PC entrega la imagen al origen hasta que el último nodo confirma la activación],
+    [Desde que la computadora entrega la imagen al origen hasta que el último nodo confirma la activación],
     [s],
     [Marcas de tiempo del origen; en función del tamaño de imagen y de la cantidad de nodos],
     [M2.\ Eficiencia de la inundación],

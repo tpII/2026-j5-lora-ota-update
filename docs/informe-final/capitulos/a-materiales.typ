@@ -4,7 +4,7 @@
 
 La @tabla-materiales lista los materiales acordados con la cátedra. Los precios de las placas y de las antenas son los de la #link("https://heltec.org/")[tienda oficial de Heltec] sin envío ni impuestos de importación. El software es libre y sin costo y la publicación del panel usa el plan gratuito de #link("https://www.cloudflare.com/products/workers/")[Cloudflare Workers], que sirve activos estáticos sin límite de tráfico y sin suscripción.
 
-#figure(caption: [Materiales del proyecto. Se cosideró 1 USD = 1600 ARS.], {
+#figure(caption: [Materiales del proyecto. Se consideró 1 USD = 1600 ARS.], {
   tabla(
     columns: (1.6fr, auto, auto, auto, auto, auto, auto, 1.2fr),
     align: (left, center, right, right, right, right, center, left),

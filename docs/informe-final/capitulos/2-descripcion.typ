@@ -199,7 +199,7 @@ La @fig-funciones abre esas partes en sus funciones y distingue las que implemen
 
 Sobre esas funciones se apoyan los casos de uso del operador, todos desde el panel:
 
-+ *Observar la red.* El grafo de conexiones muestra cada nodo con su versión activa, su versión disponible, el estado de su VM y la calidad de cada enlace. De los vecinos del nodo conectado se entera por sus #msg("HELLO")\; de los demás, por el pedido de estado, cuya respuesta trae la ruta por la que volvió.
++ *Observar la red.* El grafo de conexiones muestra cada nodo con su versión activa, su versión disponible, el estado de su VM y la calidad de cada enlace. De los vecinos del nodo conectado, el panel se entera por sus #msg("HELLO")\; de los demás, por el pedido de estado, cuya respuesta trae la ruta por la que volvió.
 + *Escribir y probar un programa.* El panel ensambla el programa y lo ejecuta en su intérprete de referencia antes de enviarlo a la red.
 + *Actualizar la red.* El operador firma el programa como imagen, la carga en un nodo, espera a que todos los nodos la tengan disponible y ordena la activación. La secuencia de mensajes está en la @sec-protocolo y el caso de uso completo, en la @sec-caso-de-uso.
 + *Revertir.* El panel pide el programa activo a un nodo, o toma uno que ya firmó, y lo vuelve a firmar con una versión nueva.
@@ -725,7 +725,7 @@ Las instrucciones de pines reciben el número del pin de la VM y no el del GPIO,
 
 ==== Validación y fallas
 
-Un programa pasa por dos controles. El primero ocurre antes de aceptarlo. El panel al ensamblarlo, y cada nodo al verificar la imagen, lo recorren entero y lo rechazan si tiene un defecto, que puede ser un código de operación desconocido, un registro que no existe, una instrucción cortada por el final del programa o un salto a una dirección que no es el comienzo de una instrucción. Una imagen con un programa defectuoso nunca llega a ser la versión disponible de un nodo.
+Un programa pasa por dos controles. El primero ocurre antes de aceptarlo. El panel, al ensamblarlo, y cada nodo, al verificar la imagen, lo recorren entero y lo rechazan si tiene un defecto, que puede ser un código de operación desconocido, un registro que no existe, una instrucción cortada por el final del programa o un salto a una dirección que no es el comienzo de una instrucción. Una imagen con un programa defectuoso nunca llega a ser la versión disponible de un nodo.
 
 El segundo control ocurre durante la ejecución y detecta las fallas que no pueden conocerse de antemano, como una división por cero. La @tabla-vm-fallas las lista con su causa. Una falla detiene el programa en la instrucción que falló. El nodo la muestra en el OLED, la emite por la consola y la informa en su respuesta de estado, con lo que el panel la marca en el grafo de conexiones aunque el nodo esté a varios saltos. El programa vuelve a arrancar a los 10 s y mientras tanto el nodo sigue en la red, sin volver a una versión anterior.
 
@@ -846,7 +846,7 @@ Los tres pines de la micro VM (@sec-vm) corresponden en cada placa a los GPIO qu
 
 == Cumplimiento de funcionalidades y requerimientos <sec-cumplimiento>
 
-La @tabla-cumplimiento indica el estado de cada requerimiento de la @sec-propuesta en el sistema entregado. Los diecinueve se cumplen. Las observaciones indican cómo lo hace el sistema y, donde corresponde, en qué se aparta de lo previsto en el plan por las decisiones de la @sec-decisiones.
+La @tabla-cumplimiento indica el estado de cada requerimiento de la @sec-propuesta en el sistema entregado. Dieciocho se cumplen y uno, RF6, se modificó. Las observaciones indican cómo lo hace el sistema y, donde corresponde, en qué se aparta de lo previsto en el plan por las decisiones de la @sec-decisiones.
 
 #figure(caption: [Estado de los requerimientos en el sistema entregado.], {
   tabla(
@@ -871,8 +871,8 @@ La @tabla-cumplimiento indica el estado de cada requerimiento de la @sec-propues
     [Cumplido],
     [El panel informa qué nodos ejecutan la versión nueva y cuáles todavía no, y ofrece la activación forzada. Una actualización se aborta con la carga de una versión nueva],
     [RF6. Convergencia],
-    [Cumplido],
-    [Entre dos versiones siempre gana la mayor y la red converge a ella. El panel propone como versión la hora de la computadora y no deja firmar una que no supere a la disponible, de modo que dos imágenes distintas no comparten versión],
+    [Modificado],
+    [Entre dos versiones siempre gana la mayor y la red converge a ella. La detección de dos imágenes distintas con la misma versión no se implementó (@tabla-decisiones). El panel propone como versión la hora de la computadora y no deja firmar una que no supere a la disponible, de modo que dos imágenes distintas no comparten versión],
     [RF7. Aislamiento de fallas],
     [Cumplido],
     [Un lazo infinito no demora la radio. Una falla detiene el programa, que vuelve a arrancar a los 10 s, y queda visible en la consola, en el OLED y en la respuesta de estado del nodo],
